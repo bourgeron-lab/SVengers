@@ -6,6 +6,41 @@ trio chr20 (breakpoints identical to ClinSV, MVR 0.6%), 34 unit tests.
 
 ## Next steps (by priority)
 
+### TOP PRIORITY (2026-11-28): freeze as soon as the method is very good
+
+The v2.1.0 freeze was lifted on 2026-11-23 to make SVengers a reference
+caller, not to improve it forever. Standing rule, above every other item of
+this roadmap: **as soon as the method is judged very good, it is frozen**
+(the developer's assistant judges, proposes the freeze with the evidence, and
+the maintainer decides). After the freeze: bug fixes only, no change to the
+model, filters, genotyper or feature schema; the paper's numbers are re-run
+once on the frozen version.
+
+"Very good" is read on the full protocol (HG002 both paths, IGV-curated
+recall, pre-gate, cohort gate, PASS per genome), judged on normal genomes
+(wave score < 0.128):
+
+1. **No large documented loss left** on HG002 (GIAB v5.0q, CMRG) in any
+   type x size class against the best tool of the comparison (Manta, DELLY,
+   dysgu, ClinSV), on both the CRAM path and the cohort fast path; a gap
+   that remains must be explained by the data (1 kb depth, short reads), not
+   by a fixable rule.
+2. **IGV-curated recall** (autosomes) ≥ 90 % for both deletions and
+   duplications, with the curated absent events called kept at their
+   current level, and every de novo validated by eye still confirmed.
+   As of v2.5.0: DEL 519/562 (92 %), DUP 362/410 (88 %); sex chromosomes
+   DEL 14/20, DUP 54/72.
+3. **Cohort gate calm**: median de novo per child at or below production,
+   confirmed de novo at a plausible rate and mostly private, no alarm
+   outside wave score ≥ 0.20.
+4. **Diminishing returns**: two successive candidate improvements that each
+   move the protocol only marginally mean the method has reached its
+   plateau; freeze rather than open a third.
+
+When these hold, the next release is the frozen one (tag, CHANGELOG entry
+"method frozen"), and the remaining items of this roadmap move to after the
+paper.
+
 ### State as of 2026-11-19 (v2.1.4): the panel of normals and HG002
 
 The paper's HG002 benchmark used depth counted from the CRAM, without the
