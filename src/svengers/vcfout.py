@@ -131,7 +131,7 @@ def sv_record(out, contig: str, start: int, end: int, svtype: str, rec_id: str |
     )
     rec.info["SVTYPE"] = svtype
     # htslib recomputes END = POS + |SVLEN| from SVLEN: equal to ``end`` here
-    rec.info["SVLEN"] = (end - start) * (1 if svtype == "DUP" else -1)
+    rec.info["SVLEN"] = (end - start) * (1 if svtype in ("DUP", "INV") else -1)
     return rec
 
 

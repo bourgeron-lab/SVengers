@@ -6,6 +6,16 @@ trio chr20 (breakpoints identical to ClinSV, MVR 0.6%), 34 unit tests.
 
 ## Next steps (by priority)
 
+### Inversions added: v2.7.0 (2026-11-29)
+
+The freeze was reopened for inversions only, at the lab's request after the
+Platinum Pedigree benchmark showed none called: `svengers.inv` (store only,
+hard filters), wired into `filter`, `merge`, `genotype`, `cohort-filter` and
+`ped-annotate`. Deletions and duplications are unchanged bit for bit; the
+freeze below holds for them. Open items: a calibrated inversion score (no
+labels yet: HGSVC3 / Porubsky 2023 genotypes on 1000 Genomes samples would
+give some), inversion-aware family pages and exports.
+
 ### METHOD FROZEN: v2.6.0 (2026-11-29)
 
 The freeze rule below was met on v2.5.0 and the method is frozen at v2.6.0

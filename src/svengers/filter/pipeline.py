@@ -240,18 +240,42 @@ def run_filter(
     overrides = (genome_overrides(svtypes, spans, feats_all, sq_all, terminal, cf)
                  if sq_all is not None else [None] * len(feats_all))
 
+    # inversions, from the store (clip sequences + same-strand pairs): written among the DEL/DUP records,
+    # which they leave unchanged
+    inv_calls = []
+    if cf.call_inversions and config.reference.fasta:
+        from .. import inv as invmod
+
+        inv_calls = invmod.scan_sample(store, config.reference.fasta, annot=annotator)
+    counts["inv"] = len(inv_calls)
+    counts["inv_pass"] = sum(1 for v in inv_calls if not v.filters)
+
     # pass 2: re-read the input and write the annotated records in order
     with pysam.VariantFile(str(vcf_in)) as vcf:
         header = vcf.header.copy()
         for name, number, vtype, desc in _NEW_INFO:
             if name not in header.info:
                 header.info.add(name, number, vtype, desc)
+        if inv_calls:
+            invmod.add_header(header)
         sample = list(header.samples)[0]
+        rid = {c: k for k, c in enumerate(header.contigs)}
+        inv_calls = sorted((v for v in inv_calls if v.contig in rid), key=lambda v: (rid[v.contig], v.start))
+        inv_next = 0
 
         out_path = str(vcf_out)
         mode = "wz" if out_path.endswith(".gz") else "w"
         with pysam.VariantFile(out_path, mode, header=header) as out:
+            def flush_inv(upto) -> None:
+                nonlocal inv_next
+                while inv_next < len(inv_calls) and (
+                        upto is None or (rid[inv_calls[inv_next].contig], inv_calls[inv_next].start) < upto):
+                    out.write(invmod.new_record(out, inv_calls[inv_next], sample, f"svengers_INV_{inv_next}"))
+                    inv_next += 1
+
             for i, rec in enumerate(vcf):
+                if inv_calls:
+                    flush_inv((rid[rec.contig], rec.pos))
                 counts["total"] += 1
                 feats = feats_all[i]
                 tags, all_tags = tags_all[i]
@@ -308,6 +332,8 @@ def run_filter(
                         [rec.id, rec.contig, *spans[i], svtypes[i]]
                         + [f"{feats[name]:.6g}" for name in FEATURES]
                     )
+            if inv_calls:
+                flush_inv(None)
     if feat_fh is not None:
         feat_fh.close()
     if mode == "wz":
@@ -318,6 +344,6 @@ def run_filter(
     logger.info(
         "filter: %(total)d calls, %(pass)d PASS, %(hard_filtered)d hard-filtered, "
         "%(low_sq)d LowSQ, %(sq_override)d large-event SQ overrides, "
-        "%(nonref_gt)d PASS 0/0 genotypes set non-reference", counts,
+        "%(nonref_gt)d PASS 0/0 genotypes set non-reference; %(inv)d inversions, %(inv_pass)d PASS", counts,
     )
     return counts

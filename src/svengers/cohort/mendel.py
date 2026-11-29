@@ -408,7 +408,7 @@ def _ped_region(task) -> tuple[dict[str, list[int]], str]:
                         # families is a polymorphism the parents' calls missed
                         limit = (max_other_carriers if end - start >= frac_min_size
                                  else max_other_parents)
-                        if (n_other > limit and clingen is not None
+                        if (n_other > limit and clingen is not None and svtype in ("DEL", "DUP")
                                 and sum(c[1] for c in others) <= max_other_parents):
                             locus = clingen.dosage_locus(rec.contig, start, end, svtype == "DUP")
                         strict = (

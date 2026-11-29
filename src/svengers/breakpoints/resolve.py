@@ -19,7 +19,8 @@ O(reference) memory and start-position tracking, so no external aligner
 dependency. Junction micro-homology is measured on the reference and reported
 (HOMLEN): high homology marks tandem-repeat junctions for the filter.
 
-Reverse-complement hits (inversions) are deliberately out of scope until v2.
+Reverse-complement hits (inversions) are svengers.inv's (v2.7), which places clips on the
+reference the same way, by exact anchor rather than this fit alignment.
 """
 
 from __future__ import annotations

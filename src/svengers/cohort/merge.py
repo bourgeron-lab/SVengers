@@ -128,8 +128,8 @@ def cluster_calls(
     creation order, then the still-open ones, DEL before DUP.
     """
     horizon = 1_000_000  # clusters ending this far before the sweep line are closed
-    live: dict[str, list[tuple[int, SiteCluster]]] = {"DEL": [], "DUP": []}
-    dead: dict[str, list[tuple[int, int, SiteCluster]]] = {"DEL": [], "DUP": []}
+    live: dict[str, list[tuple[int, SiteCluster]]] = {"DEL": [], "DUP": [], "INV": []}
+    dead: dict[str, list[tuple[int, int, SiteCluster]]] = {"DEL": [], "DUP": [], "INV": []}
     done: list[SiteCluster] = []
     created = 0
 
@@ -161,7 +161,7 @@ def cluster_calls(
             active.append((created, SiteCluster(svtype=svtype, members=[call])))
             created += 1
 
-    for svtype in ("DEL", "DUP"):
+    for svtype in ("DEL", "DUP", "INV"):
         rest = live[svtype] + [(idx, cl) for _, idx, cl in dead[svtype]]
         done.extend(cl for _, cl in sorted(rest, key=lambda t: t[0]))
     return done
@@ -189,7 +189,7 @@ def read_sample_calls(
         has_source = "SOURCE" in vcf.header.info
         for rec in vcf:
             svtype = rec.info.get("SVTYPE")
-            if svtype not in ("DEL", "DUP"):
+            if svtype not in ("DEL", "DUP", "INV"):
                 continue
             fmt = rec.samples[sample]
             sq = fmt.get("SQ")
@@ -237,7 +237,7 @@ def _contig_sites(work: tuple) -> list[tuple[int, int, str, list[tuple], list[st
     contig, length, rescue_min_samples, rescue_total_sq = work
     by_key = _BY_KEY
     merged: list[tuple[int, SiteCluster]] = []
-    for svtype in ("DEL", "DUP"):
+    for svtype in ("DEL", "DUP", "INV"):
         calls = by_key.get((contig, svtype), [])
         if not calls:
             continue
@@ -332,6 +332,7 @@ def run_merge(
         header.contigs.add(c.name, length=c.length)
     header.add_line('##ALT=<ID=DEL,Description="Deletion">')
     header.add_line('##ALT=<ID=DUP,Description="Duplication">')
+    header.add_line('##ALT=<ID=INV,Description="Inversion">')
     header.info.add("SVTYPE", "1", "String", "Type of structural variant")
     header.info.add("END", "1", "Integer", "End position")
     header.info.add("SVLEN", "1", "Integer", "Signed length")
@@ -366,7 +367,7 @@ def run_merge(
         per_contig = list(pmap(_contig_sites, work, jobs))
     finally:
         _BY_KEY = None
-    n_sites = 0
+    n_sites = n_inv = 0   # inversion sites numbered apart: DEL/DUP site ids do not move
     out_path = str(out_vcf)
     mode = "wz" if out_path.endswith(".gz") else "w"
     with (
@@ -375,8 +376,12 @@ def run_merge(
     ):
         for (contig, *_), sites in zip(work, per_contig, strict=True):
             for start, end, svtype, info, own in sites:
-                n_sites += 1
-                site_id = f"svengers_site_{n_sites}"
+                if svtype == "INV":
+                    n_inv += 1
+                    site_id = f"svengers_inv_site_{n_inv}"
+                else:
+                    n_sites += 1
+                    site_id = f"svengers_site_{n_sites}"
                 rec = sv_record(out, contig, start, end, svtype, site_id)
                 for k, v in info:
                     rec.info[k] = v
@@ -385,5 +390,5 @@ def run_merge(
                     mem.write(f"{site_id}\t{s}\n")
     if mode == "wz":
         pysam.tabix_index(out_path, preset="vcf", force=True)
-    logger.info("merge: %d input VCFs -> %d sites", len(vcf_paths), n_sites)
-    return n_sites
+    logger.info("merge: %d input VCFs -> %d DEL/DUP sites, %d inversion sites", len(vcf_paths), n_sites, n_inv)
+    return n_sites + n_inv

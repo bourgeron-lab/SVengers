@@ -2,8 +2,9 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24308195.svg)](https://doi.org/10.5281/zenodo.24308195)
 
-**SVengers** is a germline copy-number variant caller (deletions and duplications) for
-short-read whole-genome sequencing, built for **specificity** at cohort scale.
+**SVengers** is a germline copy-number variant caller (deletions and duplications), which
+also calls inversions (v2.7), for short-read whole-genome sequencing, built for
+**specificity** at cohort scale.
 
 SVengers was called Vedette up to v1.16; the `vedette` command remains as an alias.
 
@@ -27,7 +28,8 @@ page per family.
 - **Scales from one genome to thousands**, through a Nextflow wrapper on SLURM; the
   cohort stages use every allocated core.
 
-Status: **v2.6.0** (method frozen for publication), in production
+Status: **v2.7.0** (inversions added; the deletion and duplication method of v2.6.0 is
+unchanged, bit for bit), in production
 at the GHFC lab (Institut Pasteur) on cohorts of 300 to 2,700 genomes. Not on PyPI or
 Bioconda; install from source (below).
 
@@ -530,10 +532,44 @@ Six rules keep them PASS whatever their SQ, recorded in `INFO/SQ_OVERRIDE`:
 
 `--features-out` also writes the feature matrix (TSV), the input of model training.
 
+#### Inversions (v2.7)
+
+`filter` also calls inversions from the evidence store (`svengers.inv`, off with
+`[filter] call_inversions = false`) and writes them among the DEL/DUP records, which they
+leave unchanged. An inversion of `[A, B)` joins `ref[..A)` to the reverse complement of
+`ref[..B)` (junction J1) and the reverse complement of `ref[A..)` to `ref[B..)` (J2): reads
+clipped on their right at A or B and same-strand `++` pairs witness J1, reads clipped on
+their left and `--` pairs J2. The store keeps every soft clip's sequence, so each junction
+is verified to the base without the CRAM: the reverse complement of a clip must sit in the
+reference at the other breakpoint (a unique 20-mer anchor next to the junction, then 40
+clip bases with ≤ 10 % mismatches). Clip pileups are searched within 2 kb (inversions
+smaller than an insert make few discordant pairs) and in the partner window of each
+same-strand pair cluster; verified clips of one junction agreeing within 20 bp (at least 2)
+make it, and J1 and J2 at the same breakpoints (within 200 bp) a reciprocal inversion.
+Pair clusters without a verified clip give `IMPRECISE` calls.
+
+Hard filters only, no model (there are no inversion labels to train on; the DEL/DUP
+feature schema and models are untouched): `InvLowSupport` (< 2 verified clips; an imprecise
+call, < 3 pairs on a junction), `InvLowMapQ` (mean MAPQ < 30), `InvHighPairDepth` (more
+same-strand pairs than 3× the coverage: a repeat), `InvRepeat` (a breakpoint in the exclude
+track, or both in segmental duplications), `InvOneJunction` (one junction only, with
+< 5 verified clips or < 3 pairs; imprecise, < 4 pairs or MAPQ < 50) and `InvInsertion`: a
+J1 and a J2 sharing only one breakpoint are the two junctions of an inverted copy inserted
+there (a dispersed inverted duplication), not an inversion. A true inversion often shows a
+single junction, the other lying in the repeat that mediated it, hence the strong-single
+exemption.
+
+The genotype counts the verified clips at the two breakpoints (uncapped, within 30 bp):
+a homozygous inversion is crossed at its two junctions by E = 2 × coverage ×
+(read length − 50) / read length reads with a verifiable clip, and the observed medians are
+0.28 E at 0/1 and 0.47 E at 1/1 (NA12878's true inversions), taken as Poisson means against
+a noise of 0.3 at 0/0; `GQ` is the posterior of the other genotypes (flat prior). A whole
+genome adds ~1.5 min to `filter`.
+
 ### 3. Merging (`svengers merge`)
 
-Filtered calls of all samples are clustered into cohort sites, DEL and DUP separately,
-contig by contig. A call joins a cluster only if it is compatible with the cluster's
+Filtered calls of all samples are clustered into cohort sites, DEL, DUP and INV
+separately, contig by contig. A call joins a cluster only if it is compatible with the cluster's
 running **centroid** (median start and end of its members), never by transitive chaining,
 so that nearby distinct events are not fused:
 
@@ -546,7 +582,8 @@ rescue:** a call rejected by `LowSQ` alone with SQ ≥ 1 (`--rescue-min-sq`) joi
 as a sub-threshold member; a cluster with no passing member is still emitted, as
 `RESCUE=RECURRENT`, when ≥ 2 distinct samples carry it (`--rescue-min-samples`) with summed
 best SQ ≥ 8 (`--rescue-total-sq`). A familial CNV in a hard region that scores SQ ~2 in
-every carrier would otherwise disappear. The output is a sites-only VCF with `NMEMBERS`,
+every carrier would otherwise disappear. Inversion sites are numbered on their own
+(`svengers_inv_site_N`), so the DEL/DUP site ids of a run do not move. The output is a sites-only VCF with `NMEMBERS`,
 `NSAMPLES`, `SPREAD`, `PRECISE_FRAC`, `SQMAX`, `SQMEAN`, and beside it
 `sites.members.tsv.gz` (`site_id`, `sample`: the samples whose passing call nominated
 each site).
@@ -562,7 +599,8 @@ without reading any CRAM; chrY is skipped in women. One job per sample, I/O-ligh
 site the sample's own passing call nominated keeps a non-reference genotype when the prior
 alone makes it 0/0, as at the filter stage (table column `own`). Each genotype also
 carries `rq`, the reference quality from the likelihood alone (flat prior), for the de
-novo check.
+novo check. Inversion sites are genotyped from the verified clips and same-strand pairs
+at their breakpoints, with the model of the filter stage (`cn` -1, `rd` empty).
 
 ### 5. Cohort metrics (`svengers cohort-filter`)
 
@@ -1165,6 +1203,39 @@ took the DUP 1-10 kb PASS calls from 812 to 5,482 (de novo median per child 1 ->
 while the panel showed its DUPs falling by 11 % per genome. An OK at the pre-gate still
 needs `bench cohort`.
 
+### Inversions (Platinum Pedigree, v2.7)
+
+Data: the CEPH-1463 Platinum Pedigree genomes (Illumina 30×, DRAGEN alignments on
+GRCh38), the evidence store made by `svengers call` from each BAM. Truth: the Platinum
+truth set's inversion records of 50 bp to 50 kb (the scope of the Truvari defaults), NA12878
+within its high-confidence regions; a truth inversion is found when a call has both
+breakpoints within max(500 bp, 10 % of its size). The truth writes an inversion as
+`END = POS` with its size in `SVLEN`, and often also as a DEL + INS pair from assemblies,
+which defeats a Truvari `--typeignore` run; the strict precision counts calls matching a
+truth inversion, the loose one also calls whose two breakpoints both have a truth SV
+record within 500 bp. Thresholds were set on NA12878 and the GIAB trio (HG002/HG003/HG004);
+the test set is NA12879, NA12881 and NA12882, NA12878's children (they carry half of her
+inversions, so it is not fully independent; no rule is locus-specific). Other callers:
+their own `SVTYPE=INV` PASS calls, run as in Genome Biology 2026
+(doi:10.1186/s13059-026-04219-3).
+
+| Test set (120 truth inversions) | Recall | Precision, strict | Precision, loose |
+|---|---|---|---|
+| **SVengers v2.7** | 0.508 | **0.291** | 0.427 |
+| DELLY 1.1.3 | 0.633 | 0.227 | 0.316 |
+| GRIDSS 2.13.2 | 0.642 | 0.246 | 0.414 |
+| dysgu 1.6.2 | 0.567 | 0.243 | 0.419 |
+| SvABA 1.2.0 | 0.492 | 0.294 | 0.400 |
+| TIDDIT 3.6.1 | 0.475 | 0.215 | 0.404 |
+| smoove 0.2.8 | 0.292 | 0.686 | 0.706 |
+
+Strict F1: SVengers 0.370, SvABA 0.368, GRIDSS 0.356, dysgu 0.340, DELLY 0.334, smoove
+0.410. Many "false" inversions of every caller are real inverted insertions the truth
+records as insertions; SVengers flags those (`InvInsertion`). In the GIAB trio, 96 % of
+HG002's 233 PASS inversions have a call in a parent, and in a trio cohort run the PASS
+inversion sites violate Mendelian inheritance at a rate of 0.090 (deletions 0.062,
+duplications 0.083).
+
 ## Commands
 
 | command | role |
@@ -1220,12 +1291,16 @@ families/<FID>/<FID>.vcf.gz, mendel.tsv   family workspace
 reports/timeline.html, report.html, trace.txt   Nextflow execution reports
 ```
 
-**Per-sample VCF** (VCF 4.3, symbolic `<DEL>` / `<DUP>`): `INFO` `SVTYPE`, `END`,
+**Per-sample VCF** (VCF 4.3, symbolic `<DEL>` / `<DUP>`, and `<INV>` from `filter`): `INFO` `SVTYPE`, `END`,
 `SVLEN`, `CIPOS`, `CIEND`, `SOURCE` (`DEPTH`, `JUNCTION`, `BOTH`, `INSERT`), `NBINS`,
 `MASKFRAC`, `IMPRECISE`, `HOMLEN`; `FORMAT` `GT`, `GQ`, `CN`, `CNQ`, `RD` (mean copy
 ratio), `PE`, `SR`, `CG` (CIGAR reads), `IZ` / `IP` (insert shift), `BAFN`, `BAFDEV`.
 `filter` adds `FORMAT/SQ`, `INFO` `SEGDUP_OVL`, `LCR_OVL`, `EXCLUDE_OVL`, `POPCOV_SD`,
-`MODEL_VER`, `SQ_OVERRIDE`, `NONREF_GT`, and the filters above.
+`MODEL_VER`, `SQ_OVERRIDE`, `NONREF_GT`, and the filters above. Inversion records carry
+`INFO` `INV_SR_J1`, `INV_SR_J2` (verified clips of each junction), `INV_PE_J1`,
+`INV_PE_J2` (same-strand pairs), `INV_MAPQ`, `INV_ALT_SR`, `INV_HOM_RATIO` (genotype
+evidence), `INV_ONEJUNCTION`, `IMPRECISE` / `CIPOS` / `CIEND`, and `FORMAT` `GT`, `GQ`; POS
+is the base before the first inverted one, END the last inverted base.
 
 **Genotype table** (`genotype`): `site_id contig start end svtype sample gt gq cn cnq rd pe
 sr cig baf_n baf_dev own rq`.
@@ -1335,9 +1410,13 @@ near 48 GB. The SLURM executor submits at most 200 jobs at a time.
 
 ## Known limitations
 
-- **DEL and DUP calls.** Translocations and inversions come as junctions (`svengers bnd`):
-  inter-chromosomal ones are calibrated as standalone calls (≥ 12 pairs), same-strand ones
-  are not, and both are read at terminal losses. Insertions and complex rearrangements
+- **DEL, DUP and INV calls.** Translocations come as junctions (`svengers bnd`),
+  calibrated as standalone calls from ≥ 12 pairs and read at terminal losses.
+- **Inversions** have hard filters only, no calibrated score. Those flanked by long inverted
+  repeats or segmental duplications (most inversions above ~10 kb) show no uniquely mapped
+  junction read: neither junction is seen, as with every short-read caller. Their genotype
+  rests on clip counts (Platinum truth: 17 of 23 right on NA12878, where it was set, 47 of
+  54 on its three children). Insertions and complex rearrangements
   beyond inv-dup del are out of scope; balanced events are seen only through their
   junctions.
 - **GRCh38, `chr`-prefixed contigs.** Pseudo-autosomal coordinates are GRCh38's; defaults

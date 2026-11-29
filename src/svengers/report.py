@@ -352,7 +352,7 @@ def own_call_index(run_dir: Path, members: list[str], details: dict | None = Non
                 spec = spec_coords(vf.header)
                 for rec in vf:
                     svtype = rec.info.get("SVTYPE")
-                    if svtype:
+                    if svtype in CNV_TYPES:
                         # per-sample VCFs written before vcfout clamped END
                         # run up to one depth bin past the contig end, and
                         # own_span hands these ends straight to the rows
@@ -457,6 +457,8 @@ REFINE_MAX_NOISE = 2           # isolated off-state windows the walk may cross
 # genome) were wrong. Deletions only, and not on very wavy carriers.
 REFINE_MAX_WAVE = 0.2
 REFINE_TYPES = ("DEL",)
+# the report reads copy-number events only; inversions (v2.7) stay in the VCFs for now
+CNV_TYPES = ("DEL", "DUP")
 
 
 class _DepthCache:
@@ -2315,6 +2317,8 @@ def _read_cohort_region(task):
         spec = spec_coords(vcf.header)
         records = fetch_region(vcf, region) if region is not None else vcf
         for rec in records:
+            if rec.info.get("SVTYPE") not in CNV_TYPES:
+                continue
             # sites merged before merge clamped END run up to one depth bin
             # past the contig end, and family rows without an own span keep
             # the site's ends (same bound as own_call_index)
@@ -2724,6 +2728,8 @@ def generate_report(
             reader = csv.DictReader(fh, delimiter="\t")
             mendel_fields = list(reader.fieldnames or [])
             for r in reader:
+                if r.get("svtype", "DEL") not in CNV_TYPES:
+                    continue
                 if inh_spill is not None and r.get("inheritance"):
                     inh = r["inheritance"]
                     if inh.startswith("denovo") and \

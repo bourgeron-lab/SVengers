@@ -283,6 +283,9 @@ class FilterConfig:
     # few junction reads of a small event) reports its best non-reference
     # genotype instead (INFO/NONREF_GT); the gq feature keeps the call-time value
     pass_nonref_gt: bool = True
+    # inversions called from the store (clip sequences + same-strand pairs, svengers.inv) and written to the
+    # filtered VCF among the DEL/DUP records, which are left unchanged; hard filters only (no model)
+    call_inversions: bool = True
 
 
 @dataclass(frozen=True)

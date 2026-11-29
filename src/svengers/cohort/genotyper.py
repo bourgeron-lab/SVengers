@@ -189,6 +189,42 @@ class StoreGenotyper:
         }
 
 
+class InvGenotyper:
+    """Inversion sites: the sample's verified clips and same-strand pairs at the site's breakpoints
+    (svengers.inv.measure), genotyped by inv.genotype. A sample whose own passing call nominated the site
+    and comes out 0/0 (clips beyond the measuring tolerance) reports 0/1."""
+
+    def __init__(self, store: EvidenceStore, config: Config):
+        self.store = store
+        self.coverage = float(store.meta.get("coverage", store.meta.get("mean_depth", 0)))
+        self.fasta = config.reference.fasta
+        self._contig = None
+        self._ref = b""
+        self._ev = None
+
+    def row(self, site_id: str, contig: str, start: int, end: int, own: bool = False,
+            precise: bool = True) -> dict:
+        from .. import inv
+
+        if contig != self._contig:
+            with pysam.FastaFile(str(self.fasta)) as fa:
+                self._ref = fa.fetch(contig).upper().encode() if contig in fa.references else b""
+            self._ev = inv.ContigEvidence(self.store, contig)
+            self._contig = contig
+        ev = inv.measure(self.store, contig, start, end, self._ref, self._ev) if self._ref else \
+            {"sr_j1": 0, "sr_j2": 0, "pe_j1": 0, "pe_j2": 0}
+        gt, gq, rq, _ratio = inv.genotype(ev, self.coverage, precise=precise)
+        if gt == "0/0" and own:
+            gt = "0/1"
+        return {
+            "site_id": site_id, "contig": contig, "start": start, "end": end,
+            "svtype": "INV", "sample": self.store.sample,
+            "gt": gt, "gq": gq, "cn": -1, "cnq": "", "rd": "",
+            "pe": ev["pe_j1"] + ev["pe_j2"], "sr": ev["sr_j1"] + ev["sr_j2"], "cig": 0,
+            "baf_n": 0, "baf_dev": "", "own": int(own), "rq": rq,
+        }
+
+
 def read_own_sites(members: str | Path, sample: str) -> set[str]:
     """Site IDs nominated by ``sample``'s own passing calls, from the
     ``site_id<TAB>sample`` table `svengers merge` writes beside the sites."""
@@ -215,9 +251,16 @@ def run_genotype(
         writer = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
         writer.writeheader()
         spec = spec_coords(sites.header)
+        inv_gtr = None
         for rec in sites:
-            row = gtr.genotype_site(rec.id, rec.contig, *span(rec, spec), rec.info["SVTYPE"],
-                                    own=rec.id in own)
+            if rec.info["SVTYPE"] == "INV":
+                if inv_gtr is None:
+                    inv_gtr = InvGenotyper(store, config)
+                row = inv_gtr.row(rec.id, rec.contig, *span(rec, spec), own=rec.id in own,
+                                  precise=float(rec.info.get("PRECISE_FRAC", 1.0)) >= 0.5)
+            else:
+                row = gtr.genotype_site(rec.id, rec.contig, *span(rec, spec), rec.info["SVTYPE"],
+                                        own=rec.id in own)
             if row is not None:
                 writer.writerow(row)
                 n += 1

@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.7.0 — 2026-11-29
+
+**Inversions.** The deletion and duplication method is v2.6.0's, unchanged bit for bit
+(per-sample VCF records, cohort sites, cohort VCF and Mendelian report identical on the
+GIAB trio); inversions come on top, at the request that led to reopening the freeze for
+them alone.
+
+- **`svengers.inv`**: inversions called from the evidence store, no CRAM and no store
+  change. Each junction is verified to the base on the stored clip sequences (the reverse
+  complement of a clip sits in the reference at the other breakpoint); same-strand pairs
+  seed partner windows and add support; J1 and J2 at the same breakpoints make a
+  reciprocal inversion, a J1 and a J2 sharing one breakpoint only an inverted insertion
+  (`InvInsertion`). Hard filters (`InvLowSupport`, `InvLowMapQ`, `InvHighPairDepth`,
+  `InvRepeat`, `InvOneJunction`), no model. Genotype from the uncapped verified clips
+  (Poisson, `GQ`).
+- **`filter`** writes the inversions among the DEL/DUP records (`[filter]
+  call_inversions`, on by default; ~1.5 min per genome), INFO `INV_*`.
+- **Cohort**: `merge` clusters PASS inversions into their own sites
+  (`svengers_inv_site_N`, the DEL/DUP ids unchanged), `genotype` measures them in every
+  store, `cohort-filter` and `ped-annotate` carry them (ClinGen dosage lookups stay for
+  DEL/DUP). `sv_record` writes a positive `SVLEN` for `<INV>`. The HTML report and the
+  family pages and exports read DEL/DUP only (unchanged); the family VCF subsets carry
+  the inversion records.
+- **Benchmark** (README): Platinum Pedigree, test genomes NA12879/NA12881/NA12882: recall
+  0.508, strict precision 0.291 (DELLY 0.633 / 0.227, GRIDSS 0.642 / 0.246, dysgu
+  0.567 / 0.243, SvABA 0.492 / 0.294, smoove 0.292 / 0.686); genotypes 47 of 54 right.
+- Tests: `tests/test_inv.py`.
+
 ## v2.6.0 — 2026-11-29
 
 **Method frozen for publication.** The method is v2.5.0's, unchanged: model (`models/v15`),

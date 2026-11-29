@@ -12,16 +12,17 @@ license: MIT
 repository-code: "https://github.com/bourgeron-lab/SVengers"
 doi: 10.5281/zenodo.24308195
 abstract: >-
-  SVengers calls germline deletions and duplications from short-read whole-genome
+  SVengers calls germline deletions and duplications, and inversions, from short-read whole-genome
   sequencing by combining read depth, discordant pairs, split reads and B-allele
   frequency, scores every call with a calibrated gradient-boosting model trained
   partly on genomes with coverage waves, and joins family and cohort samples with
   forced genotyping, cohort filters and pedigree annotation (inheritance, confirmed
-  de novo calls). Version 2.6 is the method frozen for its publication.
+  de novo calls). Version 2.7 adds inversions, verified on the stored clip sequences, to
+  the deletion and duplication method frozen for publication in version 2.6.
 keywords:
   - CNV
   - structural variants
   - WGS
   - bioinformatics
-version: 2.6.0
+version: 2.7.0
 date-released: 2026-11-29
