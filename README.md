@@ -27,7 +27,7 @@ page per family.
 - **Scales from one genome to thousands**, through a Nextflow wrapper on SLURM; the
   cohort stages use every allocated core.
 
-Status: **v2.5.0**, in production
+Status: **v2.6.0** (method frozen for publication), in production
 at the GHFC lab (Institut Pasteur) on cohorts of 300 to 2,700 genomes. Not on PyPI or
 Bioconda; install from source (below).
 
@@ -1069,27 +1069,51 @@ full cohorts (27 → 63 for one of them) and were not retained.
 
 ## Benchmark
 
-**HG002 (GIAB v5.0q stvar and CMRG v1.00), deletions, Truvari:**
+**HG002 (GIAB v5.0q stvar and CMRG v1.00), deletions, Truvari, frozen method (v2.6.0):**
+model `v15` retrained without HG002 (its parents' labels remain, so this is not a strict
+out-of-sample estimate; see `docs/ROADMAP.md`). SVengers is read on both inputs: depth
+counted from the CRAM, and the cohort fast path (1 kb mosdepth bedgraph normalized by a
+panel of normals).
 
 | truth | caller | recall | precision | F1 |
 |---|---|---|---|---|
-| GIAB v5.0q | **SVengers (v5, SQ ≥ 5)** | 0.334 | **0.951** | 0.495 |
-| GIAB v5.0q | Manta | 0.376 | 0.934 | 0.536 |
-| GIAB v5.0q | dysgu | 0.389 | 0.879 | 0.539 |
-| GIAB v5.0q | DELLY | 0.284 | 0.826 | 0.423 |
-| CMRG v1.00 | **SVengers (v5, SQ ≥ 5)** | 0.370 | 0.944 | 0.531 |
+| GIAB v5.0q | **SVengers, CRAM** | 0.361 | 0.886 | 0.513 |
+| GIAB v5.0q | **SVengers, cohort fast path** | 0.344 | 0.900 | 0.498 |
+| GIAB v5.0q | Manta | 0.376 | 0.935 | 0.536 |
+| GIAB v5.0q | dysgu | 0.388 | 0.892 | 0.541 |
+| GIAB v5.0q | DELLY | 0.283 | 0.836 | 0.423 |
+| GIAB v5.0q | ClinSV | 0.270 | 0.732 | 0.395 |
+| CMRG v1.00 | **SVengers, CRAM** | 0.402 | 0.841 | 0.544 |
+| CMRG v1.00 | **SVengers, cohort fast path** | 0.380 | 0.875 | 0.530 |
 | CMRG v1.00 | Manta | 0.489 | 0.978 | 0.652 |
-| CMRG v1.00 | dysgu | 0.457 | 0.840 | 0.592 |
+| CMRG v1.00 | dysgu | 0.446 | 0.837 | 0.582 |
 | CMRG v1.00 | DELLY | 0.261 | 0.857 | 0.400 |
+| CMRG v1.00 | ClinSV | 0.315 | 0.659 | 0.427 |
 
-HG002 is part of the training set, so these figures are in-sample; out-of-sample
-estimates for retrained models are in `docs/ROADMAP.md`. Per-size and per-context tables:
-`docs/benchmark_hg002_v1.tsv` to `_v6.tsv`; F1 by size for model v1:
-![F1 by size, HG002, model v1](docs/benchmark_hg002_v1_f1.png)
+F1 by size on GIAB v5.0q:
 
-SVengers's strength is precision from 300 bp to 100 kb (F1 0.72 at 300 bp-1 kb, 0.84 at
-1-10 kb). Its weak spots are small deletions (50-300 bp) and segmental duplications. On
-real cohorts the decisive metrics are trio-based (apparent de novo rate, Mendelian
+| size | SVengers, CRAM | SVengers, cohort | Manta | dysgu | DELLY | ClinSV |
+|---|---|---|---|---|---|---|
+| 50-300 bp (7,256) | 0.392 | 0.379 | **0.458** | 0.454 | 0.259 | 0.191 |
+| 300 bp-1 kb (2,085) | **0.716** | 0.704 | 0.679 | 0.711 | 0.665 | 0.671 |
+| 1-10 kb (744) | **0.843** | 0.820 | 0.769 | 0.778 | 0.800 | 0.691 |
+| 10-100 kb (66) | **0.743** | 0.706 | 0.595 | 0.500 | 0.456 | 0.534 |
+
+SVengers leads from 300 bp to 100 kb on both inputs. It trails Manta and dysgu on
+deletions of 50-300 bp: of the 739 such deletions Manta finds and SVengers misses, 452
+have no SVengers call at all (Manta assembles each candidate locus, SVengers reads
+junctions from split reads and CIGAR deletions) and 237 are scored below the threshold
+(the evidence store holds no count of reads spanning the reference allele). Older tables
+for earlier models: `docs/benchmark_hg002_v1.tsv` to `_v6.tsv`.
+
+**Events curated by eye in IGV** (GHFC cohorts, 475 genomes, candidates from WisecondorX,
+so depth-detectable events), autosomes, genomes of wave score < 0.128: SVengers PASS
+recall 92.7 % of 455 deletions and 90.5 % of 315 duplications (ClinSV 98.2 % and 99.0 %);
+the duplications missed lie mostly in segmental duplications (no split read, the
+`LowMap` filter) or are called in fragments in low-copy repeats. A trisomy is reported
+by the mosaic scan, not as a duplication.
+
+On real cohorts the decisive metrics are trio-based (apparent de novo rate, Mendelian
 violations), which the report shows for every family.
 
 The harness: `svengers bench truth` (stratified Truvari evaluation by size, segdup / LCR /
@@ -1318,7 +1342,9 @@ near 48 GB. The SLURM executor submits at most 200 jobs at a time.
   junctions.
 - **GRCh38, `chr`-prefixed contigs.** Pseudo-autosomal coordinates are GRCh38's; defaults
   are tuned for 30-40× PCR-free Illumina WGS.
-- **Weak spots**: deletions of 50-300 bp and events in segmental duplications.
+- **Weak spots**: deletions of 50-300 bp (no local assembly, no count of reads spanning
+  the reference allele; F1 0.39 against 0.46 for Manta on HG002) and events in segmental
+  duplications. For small deletions, run an assembly-based caller beside SVengers.
 - **Carriers assigned by cohort re-genotyping alone** (no own call) have low specificity;
   the family pages show the own-call status and filter on it by default. Such a carrier
   keeps the cohort site's breakpoints, which can overshoot its own event.

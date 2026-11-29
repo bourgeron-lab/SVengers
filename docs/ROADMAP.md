@@ -6,6 +6,43 @@ trio chr20 (breakpoints identical to ClinSV, MVR 0.6%), 34 unit tests.
 
 ## Next steps (by priority)
 
+### METHOD FROZEN: v2.6.0 (2026-11-29)
+
+The freeze rule below was met on v2.5.0 and the method is frozen at v2.6.0
+(identical to v2.5.0: model `v15`, filters, genotyper, feature schema,
+evidence store 0.7, PoN schema 0.2). From now on: bug fixes and tooling
+outside the method only (export speed, packaging, documentation); every
+other item of this roadmap waits for after the paper, whose numbers are
+re-run once on v2.6.0. The evidence, criterion by criterion:
+
+1. HG002 (model `v15` retrained without HG002), GIAB v5.0q deletions:
+   SVengers leads from 300 bp to 100 kb on both paths (F1, CRAM / cohort fast
+   path: 300 bp-1 kb 0.716 / 0.704, 1-10 kb 0.843 / 0.820, 10-100 kb 0.743 /
+   0.706; best other tool 0.711, 0.800, 0.595). One loss remains, deletions
+   of 50-300 bp (0.392 / 0.379 against Manta 0.458; CMRG 0.39 against 0.60
+   on 62 events). Of the 739 such deletions Manta finds and SVengers misses,
+   452 have no SVengers call (no local assembly) and 237 are LowSQ (no count
+   of reads spanning the reference allele in the store): a change of
+   architecture (store schema, re-call of every genome, retraining), not a
+   rule. Documented as a known limitation.
+2. IGV-curated recall, autosomes, genomes of wave score < 0.128: deletions
+   422/455 (92.7 %), duplications 285/315 (90.5 %). Over all genomes 92 % and
+   88 %, the gap being the duplications of wavy genomes (4/15). Duplications
+   missed in normal genomes: 13 in segmental duplications (`LowMap`, mostly
+   recurrent polymorphic loci), 9 LowSQ near the override thresholds, 5 in
+   fragments, 3 not called (one a trisomy 21, reported by the mosaic scan).
+   De novo: deletions 48/48, duplications 17/22 (an XXY and a trisomy 21
+   reported by the karyotype and the mosaic scan; dup15q and one 99 kb gain
+   missed).
+3. Cohort gate calm on v2.5.0 (normal-stratum medians at or below
+   production).
+4. The next candidate (segmental-duplication limit of `UNIQUE_DUP_DEPTH`
+   0.2 -> 0.25) would add about 3 curated events.
+
+After the paper, by expected value: deletions of 50-300 bp (reads spanning
+the reference allele in the store, or local assembly), duplications in
+segmental duplications, duplications of wavy genomes, then the items below.
+
 ### TOP PRIORITY (2026-11-28): freeze as soon as the method is very good
 
 The v2.1.0 freeze was lifted on 2026-11-23 to make SVengers a reference

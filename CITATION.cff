@@ -17,11 +17,11 @@ abstract: >-
   frequency, scores every call with a calibrated gradient-boosting model trained
   partly on genomes with coverage waves, and joins family and cohort samples with
   forced genotyping, cohort filters and pedigree annotation (inheritance, confirmed
-  de novo calls). Version 2.1 is the method frozen for its publication.
+  de novo calls). Version 2.6 is the method frozen for its publication.
 keywords:
   - CNV
   - structural variants
   - WGS
   - bioinformatics
-version: 2.5.0
-date-released: 2026-11-28
+version: 2.6.0
+date-released: 2026-11-29

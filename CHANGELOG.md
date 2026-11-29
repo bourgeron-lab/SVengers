@@ -1,5 +1,26 @@
 # Changelog
 
+## v2.6.0 — 2026-11-29
+
+**Method frozen for publication.** The method is v2.5.0's, unchanged: model (`models/v15`),
+filters, genotyper, feature schema, evidence store (0.7) and PoN schema (0.2). Releases
+after this one fix bugs or touch tooling outside the method only. Production calls made
+with v2.5.0 stand as they are.
+
+- **Freeze check** (criteria in `docs/ROADMAP.md`):
+  - HG002 against Manta, DELLY, dysgu and ClinSV, model `v15` retrained without HG002,
+    both inputs: SVengers leads on deletions from 300 bp to 100 kb (GIAB v5.0q F1 at
+    1-10 kb: CRAM 0.843, cohort fast path 0.820, against 0.565 for the fast path of
+    v2.1.4; best other tool 0.800) and trails Manta and dysgu at 50-300 bp (0.392 against
+    0.458).
+  - Events curated by eye in IGV, autosomes, genomes of wave score < 0.128: PASS recall
+    92.7 % of deletions, 90.5 % of duplications.
+  - Cohort gate calm; the next candidate improvement was marginal.
+- **README**: the benchmark section shows the frozen method on both inputs with every
+  compared caller, F1 by size and the IGV-curated recall; the 50-300 bp weak spot is
+  explained under known limitations.
+- **Roadmap**: freeze rule and its evidence; remaining work moved to after the paper.
+
 ## v2.5.0 — 2026-11-28
 
 Genotype release: PASS calls keep a non-reference genotype, and the de novo check stops
