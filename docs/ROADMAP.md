@@ -6,6 +6,15 @@ trio chr20 (breakpoints identical to ClinSV, MVR 0.6%), 34 unit tests.
 
 ## Next steps (by priority)
 
+### Tandem-duplication junctions fixed: v2.8.0 (2026-11-30)
+
+The freeze was reopened a second time, for duplications under 1 kb (Platinum: 1 of 18
+depth-visible tandem duplications of 500 bp-1 kb passed): duplication junctions take the
+right clip sides and windows, read-through pairs are dropped, and `JUNCTION_DUP_DEPTH`
+starts at 300 bp. Deletions and inversions unchanged bit for bit. Open items: duplications
+under 1 kb still trail the junction callers (0.39 against 0.56-0.78 on Platinum), and the
+rescuable LowSQ duplications of 1-10 kb tripled (no cohort flood; watch them).
+
 ### Inversions added: v2.7.0 (2026-11-29)
 
 The freeze was reopened for inversions only, at the lab's request after the

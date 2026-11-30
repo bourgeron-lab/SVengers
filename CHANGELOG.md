@@ -1,5 +1,38 @@
 # Changelog
 
+## v2.8.0 — 2026-11-30
+
+**Tandem-duplication junctions.** The freeze was reopened for this fix: the Platinum
+Pedigree benchmark showed SVengers passing 1 of the 18 depth-visible tandem duplications
+of 500 bp-1 kb, where junction callers pass 10 to 14. Deletions are unchanged bit for bit
+(per-sample records, cohort sites and Mendelian report on dataset_paper and PMS), and
+inversions too.
+
+- **`make_junctions`**: a tandem-duplication junction (everted pairs) now looks for left
+  clips at its start and right clips at its end, in windows bounded by the outermost
+  everted reads (the start at most 20 bp inside the leftmost read, the end at most 20 bp
+  inside the rightmost one). It looked for the deletion's clip sides in windows reaching
+  into the copy, and under 1 kb, where both windows overlap, it paired clip pileups into
+  junctions too short or inverted. Everted pairs less than 20 bp apart (reads overlapping
+  past each other on a fragment shorter than the read) are left out. On HG002 the raw
+  duplication calls go from 25,006 to 12,042.
+- **`JUNCTION_DUP_DEPTH`** from 300 bp (was 1 kb); below 1 kb it needs ≥ 6 everted pairs
+  and < 0.2 segmental-duplication and low-complexity overlap (`[filter]
+  junction_dup_rescue_min_size`, `_small_size`, `_small_min_pe`, `_small_max_repeat`).
+- **Platinum Pedigree** (four genomes, PASS DUP recall of the 68 truth tandem duplications
+  that raise the short-read depth): 500 bp-1 kb 0.06 -> 0.39, 1-5 kb 0.32 -> 0.28, ≥ 5 kb
+  0.32 -> 0.36; test genomes 12 -> 18 of 54. Deletions unchanged; overall F1 (Truvari, all
+  SV types) 0.297 -> 0.301.
+- **Cohort gate** (dataset_paper, 2,670 genomes; PMS, 319): PASS duplications per genome
+  +7 % under 1 kb (~39), +3 % at 1-10 kb, +6 % ≥ 10 kb; new duplication sites transmitted
+  to 0.34 (< 1 kb), 0.39 (1-10 kb) and 0.44 (≥ 10 kb) of the children of a heterozygous
+  parent (existing sites 0.32, 0.43, 0.46). De novo medians unchanged except in the 27
+  children of wave score ≥ 0.20 (DUP ≥ 10 kb 4 -> 6 per child); confirmed de novo
+  duplications 37 -> 37; IGV-curated recall unchanged. The pre-gate alarms on the
+  rescuable LowSQ duplications of 1-10 kb (12 -> 38 per genome), which did not flood the
+  cohort.
+- Tests: `tests/test_junctions.py`.
+
 ## v2.7.0 — 2026-11-29
 
 **Inversions.** The deletion and duplication method is v2.6.0's, unchanged bit for bit

@@ -18,11 +18,12 @@ abstract: >-
   partly on genomes with coverage waves, and joins family and cohort samples with
   forced genotyping, cohort filters and pedigree annotation (inheritance, confirmed
   de novo calls). Version 2.7 adds inversions, verified on the stored clip sequences, to
-  the deletion and duplication method frozen for publication in version 2.6.
+  the deletion and duplication method frozen for publication in version 2.6; version 2.8
+  fixes the junctions of tandem duplications, which now pass from 300 bp.
 keywords:
   - CNV
   - structural variants
   - WGS
   - bioinformatics
-version: 2.7.0
-date-released: 2026-11-29
+version: 2.8.0
+date-released: 2026-11-30

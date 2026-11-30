@@ -253,7 +253,17 @@ class FilterConfig:
     # junction evidence). Kept PASS when CN >= 3 in a genome without strong
     # waves; their cohort sites need junction-supported carriers (see
     # cohort.metrics.weak_genotype).
-    junction_dup_rescue_min_size: int = 1_000
+    # From 300 bp (v2.8): below junction_dup_rescue_small_size the depth of a
+    # few bins says little, so these need junction_dup_rescue_small_min_pe
+    # everted pairs and little segmental duplication / low-complexity sequence.
+    # On the Platinum Pedigree, tandem duplications of 500 bp - 1 kb with a
+    # short-read copy gain: 1 of 18 passed (v2.7.0), 7 with the rule; the PASS
+    # duplications it adds below 1 kb match a truth event like the others
+    # (0.68-0.90 within 500 bp, PASS duplications overall 0.76).
+    junction_dup_rescue_min_size: int = 300
+    junction_dup_rescue_small_size: int = 1_000
+    junction_dup_rescue_small_min_pe: int = 6
+    junction_dup_rescue_small_max_repeat: float = 0.2   # segdup_ovl and lcr_ovl
     junction_dup_rescue_max_size: int = 100_000
     junction_dup_rescue_min_cn: int = 3
     junction_dup_rescue_max_wave: float = 0.20

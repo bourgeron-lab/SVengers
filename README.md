@@ -28,8 +28,8 @@ page per family.
 - **Scales from one genome to thousands**, through a Nextflow wrapper on SLURM; the
   cohort stages use every allocated core.
 
-Status: **v2.7.0** (inversions added; the deletion and duplication method of v2.6.0 is
-unchanged, bit for bit), in production
+Status: **v2.8.0** (tandem-duplication junctions fixed, duplications pass from 300 bp;
+deletions unchanged bit for bit since v2.6.0, inversions since v2.7.0), in production
 at the GHFC lab (Institut Pasteur) on cohorts of 300 to 2,700 genomes. Not on PyPI or
 Bioconda; install from source (below).
 
@@ -390,7 +390,12 @@ informative core instead of extending into bins that carry no depth evidence.
 **Junction evidence.**
 
 - *Discordant pairs* are clustered (≥ 3 pairs) into imprecise junctions, refined to base
-  pairs by split-read pileups (≥ 2 clipped reads within 5 bp).
+  pairs by split-read pileups (≥ 2 clipped reads within 5 bp). For a tandem duplication
+  (everted pairs) the start breakpoint carries left clips and lies at most 20 bp inside the
+  outermost everted read, the end breakpoint right clips (v2.8; before, it looked for the
+  deletion's clip sides in windows reaching into the copy, which gave junctions too short
+  or inverted under 1 kb); everted pairs less than 20 bp apart are read-through artefacts
+  and are left out.
 - *CIGAR deletions* shared by ≥ 3 reads form junctions of their own.
 - *Hidden split reads.* A soft-clipped read is half of a split read whose other half the
   aligner dropped. The longest clips of each pileup (≥ 20 bp, up to 3) are realigned
@@ -516,8 +521,10 @@ Six rules keep them PASS whatever their SQ, recorded in `INFO/SQ_OVERRIDE`:
   (`unique_del_rescue_max_per_genome`) has a genome-wide noise the wave score misses
   (one gave 894 such losses, chr4-heavy, against 1-11 elsewhere): there the rule is off.
   It adds 1-2 PASS deletions per genome in median.
-- `JUNCTION_DUP_DEPTH` (v2.2): duplication of 1-100 kb seen by both depth and junction
-  reads (`SOURCE=BOTH`), at CN ≥ 3, in a genome of wave score < 0.20. Of the duplications
+- `JUNCTION_DUP_DEPTH` (v2.2): duplication of 1-100 kb (300 bp-100 kb since v2.8; below
+  1 kb it also needs ≥ 6 everted pairs and < 0.2 segmental-duplication and low-complexity
+  overlap) seen by both depth and junction reads (`SOURCE=BOTH`), at CN ≥ 3, in a genome
+  of wave score < 0.20. Of the duplications
   of 10-100 kb curated by eye in IGV, SVengers called 170 of 173 and passed none, 125 of
   them with junction evidence. Their cohort sites need junction-supported carriers (see
   `FT=WeakSupport` below).
@@ -1202,6 +1209,35 @@ cohort gate's verdict for all seven candidates the gate had judged, among them o
 took the DUP 1-10 kb PASS calls from 812 to 5,482 (de novo median per child 1 -> 7)
 while the panel showed its DUPs falling by 11 % per genome. An OK at the pre-gate still
 needs `bench cohort`.
+
+### Tandem duplications (Platinum Pedigree, v2.8)
+
+Same data and protocol as the inversions below. The truth has no duplication record: a
+duplication is an insertion (`END = POS`) whose sequence is a copy of the flanking
+reference. Truth insertions are classed by sequence (a tandem duplication when ≥ 80 % of
+the inserted k-mers lie in the reference within the insertion's length + 50 bp of the
+insertion point), and a PASS DUP call finds one when it overlaps the copy interval
+reciprocally by ≥ 50 % (Truvari cannot pair an interval with a point insertion beyond
+its reference distance). Most truth duplications ≥ 500 bp are VNTR expansions that leave
+the short-read depth flat; the table counts the 68 that raise it (depth over the copy ≥
+1.3 × the flanks), in the four genomes.
+
+| PASS DUP recall, depth-visible tandem duplications | 500 bp-1 kb (18) | 1-5 kb (25) | ≥ 5 kb (25) |
+|---|---|---|---|
+| SVengers v2.7 | 0.06 | 0.32 | 0.32 |
+| **SVengers v2.8** | 0.39 | 0.28 | 0.36 |
+| Manta / DELLY / SvABA | 0.61 / 0.72 / 0.78 | 0.32 / 0.44 / 0.44 | 0.32 / 0.32 / 0.36 |
+| ClinSV / dysgu / smoove | 0.67 / 0.67 / 0.67 | 0.52 / 0.40 / 0.44 | 0.32 / 0.24 / 0.32 |
+| CNVpytor / WisecondorX | 0 / 0 | 0 / 0 | 0.20 / 0 |
+
+On the test genomes (NA12879, NA12881, NA12882) v2.8 finds 18 of 54 (v2.7: 12). Of the
+PASS duplications under 1 kb v2.8 adds, 68-90 % per genome have a truth SV record within
+500 bp. Junction callers still lead under 1 kb: a short duplication raises the depth of
+less than one 1 kb bin, and SVengers needs depth and junction together. In the cohort gate
+(dataset_paper, 2,670 genomes) v2.8 adds ~39 PASS duplications under 1 kb per genome (+7 %),
+deletions unchanged; the new duplication sites are transmitted to 0.34-0.44 of the children
+of a heterozygous parent (existing sites 0.32-0.46), and the de novo median of children
+with normal coverage stays the same.
 
 ### Inversions (Platinum Pedigree, v2.7)
 

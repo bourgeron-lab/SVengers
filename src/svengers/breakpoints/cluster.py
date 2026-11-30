@@ -18,6 +18,9 @@ from ..extract.store import PE_DEL, PE_DUP, SR_LEFT_CLIP, SR_RIGHT_CLIP, InsertM
 
 logger = logging.getLogger(__name__)
 
+DUP_TOL = 20        # bp a tandem-DUP breakpoint may lie inside its outermost everted read (make_junctions)
+DUP_MIN_SPAN = 20   # everted pairs closer than this are read-through artefacts, not duplication evidence
+
 
 @dataclass
 class PECluster:
@@ -256,26 +259,39 @@ def make_junctions(
       reverse reads (pos2_lo - mu .. pos2_lo + read length). At the left
       breakpoint reads are clipped on their RIGHT; at the right breakpoint on
       their LEFT.
-    - Tandem DUP: everted -/+ pair. The junction joins the DUP's END (right
-      clip side, near pos2) back to its START (left clip side, near pos1):
-      start breakpoint in [pos1_lo - mu, pos1_hi], end in [pos2_lo, pos2_hi + mu].
+    - Tandem DUP: everted -/+ pair, both reads inside the copy. The junction
+      joins the DUP's END back to its START: reads crossing it are clipped on
+      the LEFT at the start and on the RIGHT at the end (the DEL sides
+      swapped, as in resolve.py). The reverse read starts at or right of the
+      start, the forward read ends at or left of the end: start breakpoint in
+      [pos1_lo - mu, pos1_lo + DUP_TOL], end in [pos2_hi + DUP_TOL, pos2_hi + mu
+      + read length]. Wider windows reach clip pileups inside the copy and give
+      a junction too short or inverted (a copy smaller than the insert has
+      both windows overlapping). Pairs with pos2 - pos1 < DUP_MIN_SPAN (reads
+      overlapping past each other on a fragment shorter than the read: everted
+      by orientation, not by a duplication) are left out.
     """
     sr_bps = cluster_sr(sr, config)
     sr_index = _SRIndex(sr_bps)
     junctions: list[Junction] = []
     mu = int(insert.mu) or 500
+    rl = int(insert.read_length) if getattr(insert, "read_length", 0) else 150
+    span = pe["pos2"].astype(np.int64) - pe["pos1"].astype(np.int64)
+    pe_dup = {k: v[(pe["orient"] != PE_DUP) | (span >= DUP_MIN_SPAN)] for k, v in pe.items()}
 
     for orient, svtype in ((PE_DEL, "DEL"), (PE_DUP, "DUP")):
-        for cl in cluster_pe(pe, insert, config, orient):
+        for cl in cluster_pe(pe if orient == PE_DEL else pe_dup, insert, config, orient):
             if orient == PE_DEL:
                 start_lo, start_hi = cl.pos1_hi, cl.pos1_hi + mu
                 end_lo, end_hi = max(cl.pos2_lo - mu, 0), cl.pos2_lo + 150
+                start_side, end_side = SR_RIGHT_CLIP, SR_LEFT_CLIP
             else:
-                start_lo, start_hi = max(cl.pos1_lo - mu, 0), cl.pos1_hi + 150
-                end_lo, end_hi = cl.pos2_lo, cl.pos2_hi + mu
+                start_lo, start_hi = max(cl.pos1_lo - mu, 0), cl.pos1_lo + DUP_TOL
+                end_lo, end_hi = cl.pos2_hi + DUP_TOL, cl.pos2_hi + mu + rl
+                start_side, end_side = SR_LEFT_CLIP, SR_RIGHT_CLIP
 
-            sr_at_start = sr_index.nearest(SR_RIGHT_CLIP, start_lo, start_hi)
-            sr_at_end = sr_index.nearest(SR_LEFT_CLIP, end_lo, end_hi)
+            sr_at_start = sr_index.nearest(start_side, start_lo, start_hi)
+            sr_at_end = sr_index.nearest(end_side, end_lo, end_hi)
 
             start = sr_at_start.pos if sr_at_start else (start_lo + start_hi) // 2
             end = sr_at_end.pos if sr_at_end else (end_lo + end_hi) // 2
