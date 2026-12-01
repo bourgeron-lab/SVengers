@@ -21,6 +21,23 @@ milestone.
   (140 packages with URLs and md5) generated from `environment.yml` by `containers/lock.sh`.
   The Docker and Apptainer images and CI's conda job install from it; svengers is added with
   `pip install --no-deps`; the base image is pinned by digest.
+- **Cython build** (M2, groundwork for porting the CRAM scan): the package is built with
+  setuptools + Cython (pinned: setuptools 84.2.1, Cython 3.3.2) instead of hatchling,
+  and carries a first compiled module, `svengers.extract._cscan`, which cimports pysam
+  and reads htslib's `bam1_t` directly: `clip_lengths(rec)` (the leading and trailing
+  soft clips as `scan_contig` reads them) and `count_flags(af, contig, start, stop)`
+  (records of a region by flag category, iterated in C; `n_reads` is the scan's).
+  Not used by the scan yet: calls are unchanged. Tests against the pure-Python
+  equivalents on synthetic BAM and CRAM files: `tests/test_cscan.py`. The extension is
+  required (no fallback) and is refused at import (`svengers.extract.cscan`) when built
+  against another pysam version. Installing from source now needs a C compiler; uv
+  builds against the pysam of `uv.lock`, conda environments add
+  `containers/build-environment.yml` (compiler, Cython) and install with
+  `--no-build-isolation`. The Docker and Apptainer images compile the wheel in a builder
+  stage and install it over the unchanged runtime lock (no compiler in the image). CI
+  builds the extension in the conda and uv jobs, and a `wheel` job checks the wheel
+  carries the compiled module and the sdist the `.pyx` only. The bioconda recipe is no
+  longer `noarch`. Plan: [docs/design/cython-scan.md](docs/design/cython-scan.md).
 - CI on `dev/**` branches, uv-locked tests on Python 3.11 and 3.13; golden-output test on a
   simulated trio (`tests/test_golden.py`); `svengers.report` split into modules (pure move);
   one-command benchmark (`workflows/benchmark/`).

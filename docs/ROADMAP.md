@@ -1762,8 +1762,10 @@ To do for v6:
 - Packaging: PyPI (`svengers` — reservation to do, ALEXANDRE'S APPROVAL
   required before any publication), bioconda, container, mkdocs,
   CITATION.cff, Zenodo.
-- Perf: profile `extract/scan.py`; if >40% of the runtime, a targeted Rust
-  port (PyO3/rust-htslib) of this module alone.
+- Perf: profile `extract/scan.py`; if >40% of the runtime, a targeted port
+  of this module alone. Decided (3.0, M2): Cython over pysam's C API, not
+  Rust; build system and first helpers in place, plan in
+  [docs/design/cython-scan.md](design/cython-scan.md).
 
 ## Locked design decisions (do not re-open without a reason)
 - Cohort merge = bounded-centroid clustering, NO transitive chaining
