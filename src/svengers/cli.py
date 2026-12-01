@@ -71,6 +71,10 @@ def call(
         None, help="Re-call from an existing evidence store: its junction evidence replaces "
         "the CRAM scan (needs --depth-bedgraph; write to another --out-dir)"
     ),
+    threads: Optional[int] = typer.Option(
+        None, help="Worker processes for the CRAM scan and the hidden-split realignment "
+        "(default: 8, at most the CPUs allowed to this process)"
+    ),
 ) -> None:
     """Single-sample CNV calling: evidence extraction + segmentation -> VCF + evidence store."""
     from .call import run_call
@@ -93,6 +97,7 @@ def call(
         snv_vcf=str(snv_vcf) if snv_vcf else None,
         pon_path=str(pon) if pon else None,
         only_contigs=contig if contig else None,
+        threads=threads,
         command=shlex.join(sys.argv),
         evidence_store=str(evidence_store) if evidence_store else None,
     )

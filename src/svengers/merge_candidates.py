@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left, bisect_right
 
 import numpy as np
 
@@ -71,14 +72,31 @@ def reconcile(
         if seg.cn != ploidy
     ]
     used_junction = np.zeros(len(junctions), dtype=bool)
+    # junctions per type, sorted by start: a call only looks at those whose
+    # start can lie within its tolerance (the scan over every junction per
+    # call was quadratic on junction-dense genomes)
+    by_type: dict[str, tuple[list[int], list[int]]] = {}
+    for j in sorted(range(len(junctions)), key=lambda j: junctions[j].start):
+        starts, idx = by_type.setdefault(junctions[j].svtype, ([], []))
+        starts.append(junctions[j].start)
+        idx.append(j)
 
     for call in seg_calls:
         # masked ends trimmed off the segment widen the tolerance by as much
         trimmed = max(-call.cipos[0], call.ciend[1]) - bin_size
         base_tol = _boundary_tolerance(call.size, bin_size) + trimmed
         best_idx, best_dist = -1, None
-        for j, junc in enumerate(junctions):
-            if used_junction[j] or junc.svtype != call.svtype:
+        starts, idx = by_type.get(call.svtype, ([], []))
+        # the largest tolerance a matching junction can have: a junction's own
+        # 10 % reaches past 2 bins only if it is longer than the call, and
+        # matching keeps it below 1.25x the call (+2: float rounding)
+        reach = max(base_tol, 2 * bin_size, int(0.125 * call.size) + 2)
+        lo = bisect_left(starts, call.start - reach)
+        hi = bisect_right(starts, call.start + reach)
+        # candidates in junction order: the first of equally distant ones wins
+        for j in sorted(idx[lo:hi]):
+            junc = junctions[j]
+            if used_junction[j]:
                 continue
             dist = max(abs(junc.start - call.start), abs(junc.end - call.end))
             # 10 % of the larger of the two: a mosaic deletion's depth run stops

@@ -21,7 +21,7 @@ from .breakpoints.cluster import make_junctions
 from .config import Config
 from .extract import baf as baf_mod
 from .extract import depth as depth_mod
-from .extract.store import EvidenceStoreWriter, InsertModel
+from .extract.store import EvidenceStore, EvidenceStoreWriter, InsertModel
 from .genotype.likelihood import ContigData, Genotyper
 from .karyotype import autosomal_aneuploidies, sex_ploidy
 from .legacy import RAW_CALLS_SUFFIXES
@@ -104,48 +104,75 @@ def sex_karyotype(sample, bin_size, raw, mask, baf, pon_path) -> dict:
     return classify(st) if st else {"karyotype": "?", "note": "chrX non lisible"}
 
 
-_HIDDEN_CTX = None   # (scan_results, fasta, BreakpointConfig), shared with forked workers
+_HIDDEN_CTX = None   # (store path, contig lengths, fasta, BreakpointConfig), for forked workers
 
 
 def _hidden_splits(name: str) -> list:
-    """Junctions recovered by realigning one contig's clipped sequences."""
+    """Junctions recovered by realigning one contig's clipped sequences (read
+    from the run's evidence store: one contig in memory per worker)."""
     import pysam
 
     from .breakpoints.resolve import recover_junctions
 
-    scan_results, fasta, bp = _HIDDEN_CTX
-    ev = scan_results[name]
+    store, lengths, fasta, bp = _HIDDEN_CTX
+    ev = contig_evidence(EvidenceStore(store), name, lengths[name], with_seq=True)
     with pysam.FastaFile(fasta) as fa:
         ref_arr = np.frombuffer(fa.fetch(name).upper().encode(), dtype=np.uint8)
     return recover_junctions(ev.sr, ev.sr_seq, ref_arr, bp)
 
 
-def evidence_from_store(path: str, lengths: dict[str, int]):
-    """(InsertModel, {contig: ContigEvidence}) read back from an evidence store
-    written by a CRAM scan: what `scan_cram` returns, without the depth."""
-    from .extract.scan import ContigEvidence
-    from .extract.store import EvidenceStore
-
+def _junction_source(path: str, lengths: dict[str, int]) -> tuple[EvidenceStore, InsertModel]:
+    """An evidence store holding junction evidence (a CRAM run's), and its insert model."""
     src = EvidenceStore(path)
     if not any(src.has_contig(n) and src.has_junction_evidence(n) for n in lengths):
         raise ValueError(f"{path}: no junction evidence (store built without a CRAM scan)")
     m = src.meta
     insert = InsertModel(mu=float(m["insert_mu"]), sigma=float(m["insert_sigma"]),
                          n_pairs=int(m.get("insert_n_pairs", 0)))
+    return src, insert
+
+
+def contig_evidence(src: EvidenceStore, name: str, length: int, with_seq: bool = False):
+    """One contig's junction evidence (a ContigEvidence without the depth)
+    read back from an evidence store. The store keeps each table sorted by
+    position (stable): the order every consumer sorts the scan's tables to.
+    ``with_seq``: the clip sequences too, packed."""
+    from .extract.scan import ContigEvidence
+    from .extract.store import PackedSeqs
+
+    ev = ContigEvidence(contig=name, depth=np.zeros(0, np.float32))
+    if src.has_contig(name) and src.has_junction_evidence(name):
+        ev.pe = src.pe(name, 0, length + 1)
+        ev.sr = src.sr(name, 0, length + 1)
+        if with_seq:
+            ev.sr_seq = src.sr_seqs(name, 0, length + 1)
+        ev.cig = src.cig(name, 0, length + 1)
+        ev.ins = src.ins(name) or {}
+    else:
+        ev.pe = {k: np.array([], np.uint32) for k in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
+        ev.sr = {k: np.array([], np.uint32) for k in ("pos", "side", "mapq", "cliplen")}
+        ev.cig = {k: np.array([], np.uint32) for k in ("pos", "svlen")}
+        if with_seq:
+            ev.sr_seq = PackedSeqs(np.zeros(1, np.uint64), np.zeros(0, np.uint8))
+    return ev
+
+
+def _n_clips(src: EvidenceStore, name: str) -> int:
+    try:
+        return int(src.root[name]["sr"]["pos"].shape[0])
+    except KeyError:
+        return 0
+
+
+def evidence_from_store(path: str, lengths: dict[str, int]):
+    """(InsertModel, {contig: ContigEvidence}) read back from an evidence store
+    written by a CRAM scan: what `scan_cram` returns, without the depth (every
+    contig at once: `run_call` reads one at a time with `contig_evidence`)."""
+    src, insert = _junction_source(path, lengths)
     out = {}
     for name, length in lengths.items():
-        ev = ContigEvidence(contig=name, depth=np.zeros(0, np.float32))
-        if src.has_contig(name) and src.has_junction_evidence(name):
-            ev.pe = src.pe(name, 0, length + 1)
-            sr = src.sr(name, 0, length + 1, with_seq=True)
-            ev.sr_seq = list(sr.pop("seq"))
-            ev.sr = sr
-            ev.cig = src.cig(name, 0, length + 1)
-            ev.ins = src.ins(name) or {}
-        else:
-            ev.pe = {k: np.array([], np.uint32) for k in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
-            ev.sr = {k: np.array([], np.uint32) for k in ("pos", "side", "mapq", "cliplen")}
-            ev.cig = {k: np.array([], np.uint32) for k in ("pos", "svlen")}
+        ev = contig_evidence(src, name, length, with_seq=True)
+        ev.sr_seq = list(ev.sr_seq)
         out[name] = ev
     return insert, out
 
@@ -161,7 +188,7 @@ def run_call(
     snv_vcf: str | None = None,
     pon_path: str | None = None,
     only_contigs: list[str] | None = None,
-    threads: int = 8,
+    threads: int | None = None,
     command: str = "",
     evidence_store: str | None = None,
 ) -> tuple[Path, Path]:
@@ -172,9 +199,15 @@ def run_call(
     insert model) from an existing evidence store instead of scanning the
     CRAM; depth comes from ``depth_bedgraph`` as on the fast path. A re-call
     then takes minutes instead of the CRAM scan, and gives the same calls as a
-    CRAM run of the same code (the store holds everything the scan returns)."""
+    CRAM run of the same code (the store holds everything the scan returns).
+
+    ``threads``: worker processes of the CRAM scan and of the hidden-split
+    realignment (None: 8, at most the CPUs this process may use)."""
+    from .parallel import default_jobs
+
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    threads = min(8, default_jobs()) if threads is None else max(1, threads)
     fasta = config.reference.fasta
     if not fasta:
         raise ValueError("reference.fasta is not configured")
@@ -192,24 +225,32 @@ def run_call(
     if not call_names:
         raise ValueError("No callable contigs selected")
 
-    # ---- CRAM scan (PE/SR evidence, and depth on the self-contained path)
+    lengths = {n: by_name[n].length for n in call_names}
+    bin_size = config.extract.fast_bin_size if depth_bedgraph else config.extract.bin_size
+    store_path = out_dir / f"{sample}.evidence.zarr"
+    source = None
     insert = InsertModel(mu=0.0, sigma=0.0, n_pairs=0)
+    if evidence_store:
+        if Path(evidence_store).resolve() == store_path.resolve():
+            raise ValueError("--evidence-store is the store this call writes: use another --out-dir")
+        source, insert = _junction_source(evidence_store, lengths)
+        logger.info("%s: junction evidence from %s (%d pairs in the insert model)",
+                    sample, evidence_store, insert.n_pairs)
+    # the store's root group exists before the scan: each scan worker writes
+    # its own contig's junction evidence there (the parent never holds them all)
+    writer = EvidenceStoreWriter(store_path, sample, reference_id(fasta), bin_size)
+
+    # ---- CRAM scan (PE/SR evidence, and depth on the self-contained path)
     scan_results = None
     if cram:
         from .extract.scan import scan_cram
 
+        # with a depth bedgraph the read-start depth would be discarded
         insert, scan_results = scan_cram(
-            cram, fasta, {n: by_name[n].length for n in call_names},
-            config.extract, threads=threads,
+            cram, fasta, lengths, config.extract, threads=threads,
+            count_depth=not depth_bedgraph, store=str(store_path),
         )
-    elif evidence_store:
-        insert, scan_results = evidence_from_store(
-            evidence_store, {n: by_name[n].length for n in call_names}
-        )
-        logger.info("%s: junction evidence from %s (%d pairs in the insert model)",
-                    sample, evidence_store, insert.n_pairs)
 
-    bin_size = config.extract.fast_bin_size if depth_bedgraph else config.extract.bin_size
     bins = GenomeBins([by_name[n] for n in call_names], bin_size)
     tracks = ReferenceTracks(
         build_tracks(fasta, [by_name[n] for n in call_names], bin_size, resources_dir)
@@ -324,8 +365,6 @@ def run_call(
             logger.info("%s: wave score after PoN %.3f", sample, wave_score_pon)
 
     # ---- evidence store
-    store_path = out_dir / f"{sample}.evidence.zarr"
-    writer = EvidenceStoreWriter(store_path, sample, reference_id(fasta), bin_size)
     writer.set_meta(
         mean_depth=mean_depth,
         depth_mad=stats["depth_mad"],
@@ -356,13 +395,15 @@ def run_call(
         pos, vaf, dp = baf[name]
         if len(pos):
             writer.write_baf(name, pos, vaf, dp)
-        if scan_results is not None:
-            ev = scan_results[name]
-            writer.write_pe(name, **ev.pe)
-            writer.write_sr(name, **ev.sr, seqs=ev.sr_seq)
-            writer.write_cig(name, **ev.cig)
-            if ev.ins:
-                writer.write_ins(name, **ev.ins)
+        if source is not None:   # (the CRAM scan workers wrote theirs already)
+            from .extract.scan import write_contig_evidence
+
+            write_contig_evidence(
+                writer, contig_evidence(source, name, lengths[name], with_seq=True)
+            )
+    # from here the junction evidence is read back from the run's own store,
+    # one contig at a time
+    run_store = EvidenceStore(store_path) if (cram or evidence_store) else None
 
     # ---- segmentation, junctions, reconciliation, genotyping
     # sequence coverage estimate (for the junction-support Poisson rate)
@@ -376,14 +417,15 @@ def run_call(
     # hidden split reads: clip realignment dominates the time once the CRAM
     # scan is done (~2 min per chromosome), contigs in parallel
     hidden: dict[str, list] = {}
-    if scan_results is not None and insert.n_pairs and config.breakpoint.hidden_splits:
-        from .parallel import default_jobs, pmap
+    if run_store is not None and insert.n_pairs and config.breakpoint.hidden_splits:
+        from .parallel import pmap
 
         global _HIDDEN_CTX
-        todo = [n for n in call_names if ploidy[n] != 0 and scan_results[n].sr_seq]
-        _HIDDEN_CTX = (scan_results, fasta, config.breakpoint)
+        todo = [n for n in call_names if ploidy[n] != 0 and _n_clips(run_store, n)]
+        todo.sort(key=lambda n: -by_name[n].length)   # longest first: no lone straggler
+        _HIDDEN_CTX = (str(store_path), lengths, fasta, config.breakpoint)
         try:
-            hidden = dict(zip(todo, pmap(_hidden_splits, todo, min(threads, default_jobs())),
+            hidden = dict(zip(todo, pmap(_hidden_splits, todo, threads),
                               strict=True))
         finally:
             _HIDDEN_CTX = None
@@ -407,18 +449,19 @@ def run_call(
             extra_sd=extra_sd.get(name),
         )
         junctions = []
-        if scan_results is not None and insert.n_pairs:
+        ev = None
+        if run_store is not None and insert.n_pairs:
             from .breakpoints.cluster import cluster_cigar_dels
             from .breakpoints.resolve import merge_junction_sets
 
-            ev = scan_results[name]
+            ev = contig_evidence(run_store, name, lengths[name])
             junctions = make_junctions(ev.pe, ev.sr, insert, config.breakpoint)
             cig_junctions = cluster_cigar_dels(ev.cig, config.breakpoint)
             junctions = merge_junction_sets(junctions, cig_junctions)
             logger.info(
                 "%s %s: %d CIGAR-deletion junctions", sample, name, len(cig_junctions)
             )
-            if config.breakpoint.hidden_splits and ev.sr_seq:
+            if config.breakpoint.hidden_splits and len(ev.sr["pos"]):
                 recovered = hidden[name]
                 junctions = merge_junction_sets(junctions, recovered)
                 logger.info(
@@ -443,13 +486,12 @@ def run_call(
                 genotyper.genotype(call, data)
 
         # sub-insert DELs from the local insert-size shift (no clean junction)
-        if scan_results is not None and insert.n_pairs and scan_results[name].ins:
+        if ev is not None and ev.ins:
             from .breakpoints.insert_shift import (
                 dedupe_against,
                 detect_insert_shift_dels,
             )
 
-            ev = scan_results[name]
             ins_calls = detect_insert_shift_dels(
                 name, ev.ins["sum"], ev.ins["n"],
                 config.extract.insert_bin_size, insert, config.breakpoint,

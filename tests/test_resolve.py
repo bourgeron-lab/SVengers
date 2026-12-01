@@ -150,6 +150,7 @@ def test_sr_index_matches_linear_scan():
         SR_RIGHT_CLIP,
         SRBreakpoint,
         _nearest_sr,
+        _SRArrayIndex,
         _SRIndex,
     )
 
@@ -158,8 +159,69 @@ def test_sr_index_matches_linear_scan():
                         n=rng.randint(2, 6), mean_mapq=60.0, max_cliplen=30) for _ in range(2000)]
     bps.sort(key=lambda b: b.pos)
     idx = _SRIndex(bps)
+    arr = _SRArrayIndex({k: np.array([getattr(b, k) for b in bps]) for k in ("pos", "side", "n")})
     for _ in range(3000):
         lo = rng.randrange(0, 50_000)
         hi = lo + rng.randrange(0, 1500)
         side = rng.choice((SR_LEFT_CLIP, SR_RIGHT_CLIP))
-        assert idx.nearest(side, lo, hi) is _nearest_sr(bps, side, lo, hi)
+        best = _nearest_sr(bps, side, lo, hi)
+        assert idx.nearest(side, lo, hi) is best
+        assert arr.nearest(side, lo, hi) == (None if best is None else (best.pos, best.n))
+
+
+def test_may_reach_never_drops_a_passing_alignment():
+    """The seed filter in front of _fit_align is exact: whenever it says no,
+    the alignment scores below the threshold (clips mutated up to and past
+    the edit allowance, near-copies, repeats, Ns)."""
+    from svengers.breakpoints.resolve import _MATCH, _may_reach
+
+    rng = np.random.default_rng(5)
+    bases = np.frombuffer(b"ACGTN", np.uint8)
+    n_pass = n_cut = 0
+    for _ in range(4000):
+        ref = rng.choice(bases[:4], size=int(rng.integers(60, 600)))
+        if rng.random() < 0.3:   # a repeat: two copies of a segment
+            a, b, k = (int(x) for x in rng.integers(0, len(ref) // 2, 3))
+            ref[b:b + k] = ref[a:a + k][: len(ref[b:b + k])]
+        m = int(rng.integers(20, 120))
+        s = int(rng.integers(0, max(len(ref) - m, 1)))
+        q = bytearray(ref[s:s + m].tobytes() if rng.random() < 0.8 else
+                      rng.choice(bases, size=m).tobytes())
+        for _ in range(int(rng.integers(0, 12))):   # mismatches, insertions, deletions
+            op, k = rng.integers(0, 3), int(rng.integers(0, len(q)))
+            if op == 0:
+                q[k] = int(rng.choice(bases))
+            elif op == 1:
+                q.insert(k, int(rng.choice(bases[:4])))
+            elif len(q) > 20:
+                del q[k]
+        q = bytes(q)
+        min_score = _MATCH * 0.85 * len(q)
+        score = _fit_align(np.frombuffer(q, np.uint8), ref)[0]
+        if not _may_reach(q, ref.tobytes(), min_score):
+            n_cut += 1
+            assert score < min_score
+        n_pass += score >= min_score
+    assert n_pass > 300 and n_cut > 300   # both sides exercised
+
+
+def test_merge_junction_sets_matches_the_loop():
+    """The indexed merge refines the same junctions as the loop over every
+    junction (first in list order, coordinates moved by earlier matches)."""
+    import copy
+
+    from svengers.breakpoints.resolve import _merge_junction_sets_loop
+
+    rng = np.random.default_rng(2)
+    for _ in range(30):
+        def junc():
+            s = int(rng.integers(0, 5000))
+            return Junction(str(rng.choice(["DEL", "DUP"])), s, s + int(rng.integers(50, 400)),
+                            (-9, 9), (-9, 9), int(rng.integers(0, 4)), int(rng.integers(0, 4)),
+                            int(rng.integers(0, 4)), False, homlen=int(rng.integers(-1, 3)),
+                            cig=int(rng.integers(0, 3)))
+        primary = [junc() for _ in range(int(rng.integers(0, 200)))]
+        recovered = [junc() for _ in range(int(rng.integers(0, 200)))]
+        a = merge_junction_sets(copy.deepcopy(primary), copy.deepcopy(recovered))
+        b = _merge_junction_sets_loop(copy.deepcopy(primary), copy.deepcopy(recovered), 50)
+        assert a == b

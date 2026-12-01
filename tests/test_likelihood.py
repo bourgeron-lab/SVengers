@@ -169,3 +169,34 @@ def test_haploid_del():
     gtr.genotype(call, _data(ratio, ploidy=1))
     assert call.gt == (1, 1)
     assert call.cn == 0
+
+
+def test_beta_logpdf_is_scipys_to_the_bit():
+    from scipy.stats import beta
+
+    from svengers.genotype.likelihood import _beta_logpdf
+
+    rng = np.random.default_rng(0)
+    for dtype in (np.float32, np.float64):
+        v = np.clip(rng.random(400).astype(dtype), 1e-3, 1 - 1e-3)
+        for m in (1 / 2, 1 / 3, 2 / 3, 1 / 5, 4 / 5):
+            want = beta.logpdf(v, m * 30.0, (1 - m) * 30.0)
+            got = _beta_logpdf(v, m * 30.0, (1 - m) * 30.0)
+            assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+
+
+def test_baf_window_is_the_mask():
+    from svengers.genotype.likelihood import _baf_window
+
+    rng = np.random.default_rng(1)
+    for sort in (True, False):
+        pos = rng.integers(0, 100_000, 3000).astype(np.uint32)
+        if sort:
+            pos.sort()
+        vaf = rng.random(3000).astype(np.float32)
+        data = ContigData(ratio=np.ones(100), mask=np.zeros(100, bool), baf_pos=pos, baf_vaf=vaf,
+                          bin_size=1000, ploidy=2, mean_depth=30.0, sigma0=0.1)
+        for _ in range(300):
+            s = int(rng.integers(-10, 100_000))
+            e = s + int(rng.integers(-5, 20_000))
+            assert np.array_equal(_baf_window(data, s, e), vaf[(pos >= s) & (pos < e)])

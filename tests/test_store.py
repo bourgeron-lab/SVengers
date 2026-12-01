@@ -183,3 +183,29 @@ def test_evidence_from_store_gives_back_the_scan(store, tmp_path):
     w.write_depth("chr1", np.ones(10, np.float32), np.ones(10, np.float32), np.zeros(10, bool))
     with pytest.raises(ValueError, match="no junction evidence"):
         evidence_from_store(str(plain), {"chr1": 1_000})
+
+
+def test_packed_seqs_write_like_lists(tmp_path):
+    """write_sr gives the same arrays from packed sequences as from a list
+    (reordered by position, a gather chunk smaller than the table)."""
+    from svengers.extract.store import PackedSeqs
+
+    rng = np.random.default_rng(1)
+    n = 500
+    seqs = [bytes(rng.choice(list(b"ACGT"), rng.integers(0, 40)).tolist()) for _ in range(n)]
+    rows = dict(pos=rng.integers(0, 1000, n).astype(np.uint32), side=np.zeros(n, np.uint8),
+                mapq=np.full(n, 60, np.uint8), cliplen=np.full(n, 20, np.uint16))
+    packed = PackedSeqs.from_list(seqs)
+    assert len(packed) == n and list(packed) == seqs and packed[7] == seqs[7]
+    order = np.argsort(rows["pos"], kind="stable")
+    assert list(packed.take(order, chunk=37)) == [seqs[i] for i in order]
+    stores = []
+    for name, s in (("list", seqs), ("packed", packed)):
+        w = EvidenceStoreWriter(tmp_path / f"{name}.zarr", "S", "ref", 100)
+        w.write_sr("chr1", **rows, seqs=s)
+        stores.append(EvidenceStore(tmp_path / f"{name}.zarr"))
+    a, b = (st.root["chr1"]["sr"] for st in stores)
+    for k in ("seq_offset", "seq_blob", "pos"):
+        assert a[k].dtype == b[k].dtype and np.array_equal(a[k][:], b[k][:])
+    got = stores[1].sr_seqs("chr1", 100, 600)
+    assert list(got) == stores[0].sr("chr1", 100, 600, with_seq=True)["seq"]

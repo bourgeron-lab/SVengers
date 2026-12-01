@@ -121,15 +121,11 @@ def cluster_pe(
     return clusters
 
 
-def cluster_sr(
-    sr: dict[str, np.ndarray], config: BreakpointConfig
-) -> list[SRBreakpoint]:
-    """Pile up clip positions (per side) within the position tolerance.
-
-    Vectorised over the groups (a whole contig's clips are millions; the
-    per-clip loop was 70 % of `svengers bnd`): same pileups, positions and
-    order as the loop kept in the tests as reference."""
-    out: list[SRBreakpoint] = []
+def sr_pileups(sr: dict[str, np.ndarray], config: BreakpointConfig) -> dict[str, np.ndarray]:
+    """cluster_sr's pileups as arrays (pos, side, n, mean_mapq, max_cliplen),
+    in its order: no Python object per pileup (a junction-dense contig has
+    millions)."""
+    parts = []
     for side in (SR_LEFT_CLIP, SR_RIGHT_CLIP):
         sel = sr["side"] == side
         if not sel.any():
@@ -148,13 +144,31 @@ def cluster_sr(
         a, n = starts[keep], n[keep]
         # the median of a sorted group: its middle clip, or the mean of the two
         med = (pos[a + (n - 1) // 2] + pos[a + n // 2]) / 2
-        out += [
-            SRBreakpoint(pos=int(m), side=side, n=int(k), mean_mapq=float(q / k),
-                         max_cliplen=int(c))
-            for m, k, q, c in zip(med, n, mapq_sum, clip_max, strict=True)
-        ]
-    out.sort(key=lambda b: b.pos)
-    return out
+        parts.append((med.astype(np.int64), np.full(len(n), side, np.int64), n.astype(np.int64),
+                      mapq_sum / n, clip_max))
+    if not parts:
+        return {k: np.zeros(0, np.float64 if k == "mean_mapq" else np.int64)
+                for k in ("pos", "side", "n", "mean_mapq", "max_cliplen")}
+    cols = [np.concatenate(c) for c in zip(*parts, strict=True)]
+    order = np.argsort(cols[0], kind="stable")   # by position, left-clip pileups first on ties
+    return dict(zip(("pos", "side", "n", "mean_mapq", "max_cliplen"),
+                    (c[order] for c in cols), strict=True))
+
+
+def cluster_sr(
+    sr: dict[str, np.ndarray], config: BreakpointConfig
+) -> list[SRBreakpoint]:
+    """Pile up clip positions (per side) within the position tolerance.
+
+    Vectorised over the groups (a whole contig's clips are millions; the
+    per-clip loop was 70 % of `svengers bnd`): same pileups, positions and
+    order as the loop kept in the tests as reference."""
+    p = sr_pileups(sr, config)
+    return [
+        SRBreakpoint(pos=m, side=s, n=k, mean_mapq=q, max_cliplen=c)
+        for m, s, k, q, c in zip(p["pos"].tolist(), p["side"].tolist(), p["n"].tolist(),
+                                 p["mean_mapq"].tolist(), p["max_cliplen"].tolist(), strict=True)
+    ]
 
 
 def cluster_cigar_dels(
@@ -245,6 +259,30 @@ class _SRIndex:
         return best
 
 
+class _SRArrayIndex:
+    """_SRIndex on sr_pileups' arrays: (pos, n) of the first best-supported
+    pileup of a side in [lo, hi] (np.argmax gives the first maximum, as the
+    loop's strict "more reads wins")."""
+
+    def __init__(self, piles: dict[str, np.ndarray]):
+        self._by_side = {}
+        for side in np.unique(piles["side"]).tolist():
+            sel = piles["side"] == side   # pileups are position-sorted: so is each side
+            self._by_side[side] = (piles["pos"][sel], piles["n"][sel])
+
+    def nearest(self, side: int, lo: int, hi: int) -> tuple[int, int] | None:
+        entry = self._by_side.get(side)
+        if entry is None:
+            return None
+        pos, n = entry
+        i = int(np.searchsorted(pos, lo, "left"))
+        j = int(np.searchsorted(pos, hi, "right"))
+        if i >= j:
+            return None
+        k = i + int(np.argmax(n[i:j]))
+        return int(pos[k]), int(n[k])
+
+
 def make_junctions(
     pe: dict[str, np.ndarray],
     sr: dict[str, np.ndarray],
@@ -271,8 +309,8 @@ def make_junctions(
       overlapping past each other on a fragment shorter than the read: everted
       by orientation, not by a duplication) are left out.
     """
-    sr_bps = cluster_sr(sr, config)
-    sr_index = _SRIndex(sr_bps)
+    sr_bps = sr_pileups(sr, config)
+    sr_index = _SRArrayIndex(sr_bps)
     junctions: list[Junction] = []
     mu = int(insert.mu) or 500
     rl = int(insert.read_length) if getattr(insert, "read_length", 0) else 150
@@ -293,8 +331,8 @@ def make_junctions(
             sr_at_start = sr_index.nearest(start_side, start_lo, start_hi)
             sr_at_end = sr_index.nearest(end_side, end_lo, end_hi)
 
-            start = sr_at_start.pos if sr_at_start else (start_lo + start_hi) // 2
-            end = sr_at_end.pos if sr_at_end else (end_lo + end_hi) // 2
+            start = sr_at_start[0] if sr_at_start else (start_lo + start_hi) // 2
+            end = sr_at_end[0] if sr_at_end else (end_lo + end_hi) // 2
             if end - start < config.min_size or end - start > config.max_junction_size:
                 continue
             precise = sr_at_start is not None and sr_at_end is not None
@@ -306,12 +344,12 @@ def make_junctions(
                     cipos=(0, 0) if sr_at_start else (start_lo - start, start_hi - start),
                     ciend=(0, 0) if sr_at_end else (end_lo - end, end_hi - end),
                     pe=cl.n,
-                    sr_start=sr_at_start.n if sr_at_start else 0,
-                    sr_end=sr_at_end.n if sr_at_end else 0,
+                    sr_start=sr_at_start[1] if sr_at_start else 0,
+                    sr_end=sr_at_end[1] if sr_at_end else 0,
                     precise=precise,
                 )
             )
 
     junctions.sort(key=lambda j: (j.start, j.end))
-    logger.debug("junctions: %d (from %d SR pileups)", len(junctions), len(sr_bps))
+    logger.debug("junctions: %d (from %d SR pileups)", len(junctions), len(sr_bps["pos"]))
     return junctions

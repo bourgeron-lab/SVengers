@@ -81,3 +81,56 @@ def test_depth_run_short_of_its_junction_is_reconciled():
     calls = reconcile("chr1", [seg], [junc], 1000, 2, Config())
     assert len(calls) == 1 and calls[0].source == "BOTH"
     assert (calls[0].start, calls[0].end) == (568_570, 664_379)
+
+
+def _reconcile_matches_loop(seg_calls, junctions, bin_size):
+    """The junction each depth call takes, by the scan over every junction
+    reconcile replaced (its reference)."""
+    from svengers.merge_candidates import _boundary_tolerance
+
+    used, picks = set(), []
+    for call in seg_calls:
+        trimmed = max(-call.cipos[0], call.ciend[1]) - bin_size
+        base_tol = _boundary_tolerance(call.size, bin_size) + trimmed
+        best, best_dist = -1, None
+        for j, junc in enumerate(junctions):
+            if j in used or junc.svtype != call.svtype:
+                continue
+            dist = max(abs(junc.start - call.start), abs(junc.end - call.end))
+            tol = max(base_tol, _boundary_tolerance(junc.size, bin_size))
+            if dist <= tol and (best_dist is None or dist < best_dist):
+                best, best_dist = j, dist
+        if best >= 0:
+            used.add(best)
+            picks.append((call.start, call.end, junctions[best].start, junctions[best].end))
+    return picks
+
+
+def test_reconcile_picks_the_same_junctions_as_the_loop():
+    from svengers.breakpoints.cluster import Junction
+    from svengers.config import Config
+    from svengers.merge_candidates import reconcile, segment_to_call
+    from svengers.segment.hmm import Segment
+
+    rng = np.random.default_rng(9)
+    cfg, bin_size = Config(), 1000
+    for _ in range(15):
+        segs = []
+        for _ in range(int(rng.integers(1, 120))):
+            s = int(rng.integers(0, 3000))
+            n = int(rng.choice([rng.integers(1, 5), rng.integers(5, 400)]))
+            segs.append(Segment(s, s + n, int(rng.choice([0, 1, 3])), 0.9, 1.0, n, 0.0,
+                                int(rng.integers(0, 3)), int(rng.integers(0, 3))))
+        juncs = []
+        for g in segs:   # junctions near (and far from) the depth calls' ends
+            for _ in range(int(rng.integers(0, 4))):
+                jit = int(rng.choice([2_000, 20_000, 120_000]))
+                s = g.start_bin * bin_size + int(rng.integers(-jit, jit))
+                e = g.end_bin * bin_size + int(rng.integers(-jit, jit))
+                juncs.append(Junction(str(rng.choice(["DEL", "DUP"])), s, e, (0, 0), (0, 0),
+                                      1, 1, 1, True))
+        seg_calls = [segment_to_call("chr1", g, bin_size, 2, cfg) for g in segs if g.cn != 2]
+        expected = _reconcile_matches_loop(seg_calls, juncs, bin_size)
+        calls = reconcile("chr1", segs, juncs, bin_size, 2, cfg)
+        both = sorted((c.start, c.end) for c in calls if c.source == "BOTH")
+        assert both == sorted((js, je) for _, _, js, je in expected)
