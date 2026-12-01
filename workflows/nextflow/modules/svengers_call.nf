@@ -26,6 +26,7 @@ process SVENGERS_CALL {
         --out-dir . \\
         --config ${params.svengers_config} \\
         --resources ${params.resources_dir} \\
+        --threads ${task.cpus} \\
         ${cram_arg} ${dbg_arg} ${vbg_arg} ${pon_arg} ${contig_args}
     """
 }

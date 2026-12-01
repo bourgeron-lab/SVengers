@@ -352,10 +352,10 @@ def scan_cram(
     fit_contigs = [c for c in contigs if c not in ("chrY", "chrM")][:4]
     insert = fit_insert_model(cram, fasta, fit_contigs, config)
 
-    jobs = [
-        (cram, fasta, contig, length, insert, config, count_depth)
-        for contig, length in contigs.items()
-    ]
+    # longest contigs first: chr1 submitted last would finish alone, long
+    # after the small ones (results keep the contigs' order)
+    order = sorted(contigs, key=lambda c: -contigs[c])
+    jobs = [(cram, fasta, contig, contigs[contig], insert, config, count_depth) for contig in order]
     results: dict[str, ContigEvidence] = {}
     if threads <= 1 or len(jobs) == 1:
         for job in jobs:
@@ -379,4 +379,4 @@ def scan_cram(
                 ev = fut.result()
                 results[ev.contig] = ev
                 logger.info("scan %s: %d reads", ev.contig, ev.n_reads)
-    return insert, results
+    return insert, {c: results[c] for c in contigs}

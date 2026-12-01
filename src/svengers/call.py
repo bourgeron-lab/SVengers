@@ -161,7 +161,7 @@ def run_call(
     snv_vcf: str | None = None,
     pon_path: str | None = None,
     only_contigs: list[str] | None = None,
-    threads: int = 8,
+    threads: int | None = None,
     command: str = "",
     evidence_store: str | None = None,
 ) -> tuple[Path, Path]:
@@ -172,9 +172,15 @@ def run_call(
     insert model) from an existing evidence store instead of scanning the
     CRAM; depth comes from ``depth_bedgraph`` as on the fast path. A re-call
     then takes minutes instead of the CRAM scan, and gives the same calls as a
-    CRAM run of the same code (the store holds everything the scan returns)."""
+    CRAM run of the same code (the store holds everything the scan returns).
+
+    ``threads``: worker processes of the CRAM scan and of the hidden-split
+    realignment (None: 8, at most the CPUs this process may use)."""
+    from .parallel import default_jobs
+
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    threads = min(8, default_jobs()) if threads is None else max(1, threads)
     fasta = config.reference.fasta
     if not fasta:
         raise ValueError("reference.fasta is not configured")
@@ -378,13 +384,14 @@ def run_call(
     # scan is done (~2 min per chromosome), contigs in parallel
     hidden: dict[str, list] = {}
     if scan_results is not None and insert.n_pairs and config.breakpoint.hidden_splits:
-        from .parallel import default_jobs, pmap
+        from .parallel import pmap
 
         global _HIDDEN_CTX
         todo = [n for n in call_names if ploidy[n] != 0 and scan_results[n].sr_seq]
+        todo.sort(key=lambda n: -by_name[n].length)   # longest first: no lone straggler
         _HIDDEN_CTX = (scan_results, fasta, config.breakpoint)
         try:
-            hidden = dict(zip(todo, pmap(_hidden_splits, todo, min(threads, default_jobs())),
+            hidden = dict(zip(todo, pmap(_hidden_splits, todo, threads),
                               strict=True))
         finally:
             _HIDDEN_CTX = None
