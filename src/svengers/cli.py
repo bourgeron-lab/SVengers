@@ -264,17 +264,24 @@ def merge(
 def genotype(
     sites: Path = typer.Argument(..., help="Sites VCF from `svengers merge`"),
     store: Path = typer.Option(..., help="This sample's evidence store (.zarr)"),
-    out: Path = typer.Option(..., help="Output per-sample genotype table (TSV)"),
+    out: Path = typer.Option(
+        ..., help="Output per-sample genotype table: <sample>.gt.npz (binary, one row per site "
+        "in sites order) or, for debugging, a text table (*.tsv)"),
     config_file: Optional[Path] = typer.Option(None, "--config", help="TOML configuration"),
     members: Optional[Path] = typer.Option(
         None, help="sites.members.tsv.gz from `svengers merge`: at the sites this sample's own "
         "passing call nominated, a 0/0 forced by the prior becomes the best non-reference genotype",
     ),
+    table_format: str = typer.Option(
+        "auto", "--format",
+        help="npz (binary), tsv (text, GENOTYPE_COLUMNS) or auto (tsv when --out ends in .tsv)",
+    ),
 ) -> None:
     """Force-genotype cohort sites in ONE sample from its evidence store (no CRAM)."""
     from .cohort.genotyper import run_genotype
 
-    n = run_genotype(sites, store, out, load_config(config_file), members=members)
+    n = run_genotype(sites, store, out, load_config(config_file), members=members,
+                     fmt=table_format)
     typer.echo(f"{n} site genotypes -> {out}")
 
 
@@ -450,7 +457,8 @@ def site_map(
 def cohort_filter(
     sites: Path = typer.Argument(..., help="Sites VCF from `svengers merge`"),
     genotypes: list[Path] = typer.Option(
-        ..., "--genotypes", help="Per-sample genotype TSVs (repeatable, or one @filelist)"
+        ..., "--genotypes",
+        help="Per-sample genotype tables, .gt.npz or text (repeatable, or one @filelist)"
     ),
     out: Path = typer.Option(..., help="Output multi-sample cohort VCF (.vcf.gz)"),
     pedigree: Optional[Path] = typer.Option(
@@ -495,6 +503,10 @@ def cohort_filter(
         1.25, help="DeNovoExcess: a de novo DUP child with RD at or above this has depth support (not counted)"
     ),
     jobs: int = typer.Option(0, help="Worker processes (0 = every allowed CPU)"),
+    mmap: bool = typer.Option(
+        False, "--mmap/--no-mmap",
+        help="Read the genotype tables through memory maps instead of positioned reads (same speed; the mapped pages count in each worker's RSS)",
+    ),
 ) -> None:
     """Assemble genotype tables into a cohort VCF with AF/HWE/artifact metrics.
     With a --pedigree, the trios flag LowTransmission and DeNovoExcess sites."""
@@ -525,7 +537,7 @@ def cohort_filter(
             "denovo_excess_frac": denovo_excess_frac,
             "denovo_rd_del": denovo_rd_del, "denovo_rd_dup": denovo_rd_dup,
         },
-        jobs=resolve_jobs(jobs),
+        jobs=resolve_jobs(jobs), mmap=mmap,
     )
     typer.echo(
         f"{counts['sites']} sites, {counts['pass']} PASS, {counts['artifact']} CohortArtifact "
@@ -1056,7 +1068,7 @@ def labels(
 def label_trio(
     features: Path = typer.Argument(..., help="Feature TSV of the truth-less (wavy) child"),
     parent_gt: list[Path] = typer.Option(
-        ..., help="Parent genotype TSVs from `svengers genotype` (repeat for both parents)"
+        ..., help="Parent genotype text tables from `svengers genotype --out <parent>.gt.tsv` (repeat for both parents)"
     ),
     out: Path = typer.Option(..., help="Output labeled feature TSV"),
     min_gq: int = typer.Option(20, help="Parental GQ required for carrier/confident-ref"),

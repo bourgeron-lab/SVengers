@@ -1323,7 +1323,7 @@ samples/<S>/<S>.features.tsv         per-call feature matrix
 samples/<S>/<S>.mosaic.tsv           mosaic and constitutional segments
 samples/<S>/<S>.bnd.tsv, .bnd.vcf.gz junctions (`svengers bnd`)
 samples/<S>/<S>.terminal.tsv         terminal losses and their mechanism (`svengers bnd`)
-genotypes/<S>.gt.tsv                 re-genotyped cohort sites
+genotypes/<S>.gt.npz                 re-genotyped cohort sites (binary, one row per site; `svengers genotype --format tsv` for text)
 cohort/sites.vcf.gz                  cohort sites (sites-only)
 cohort/sites.members.tsv.gz          samples whose passing call nominated each site
 cohort/cohort.vcf.gz                 re-genotyped cohort VCF with metrics

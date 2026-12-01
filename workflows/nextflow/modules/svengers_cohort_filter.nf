@@ -15,7 +15,9 @@ process SVENGERS_COHORT_FILTER {
     def known_arg = params.known_sites ? "--known-sites '${params.known_sites}'" : ""
     """
     # with the pedigree, the trios also flag LowTransmission and DeNovoExcess
-    # sites (autosomes; thresholds: svengers cohort-filter --help)
+    # sites (autosomes; thresholds: svengers cohort-filter --help). The tables
+    # are <sample>.gt.npz (binary, memory-mapped block by block); text tables
+    # of earlier runs (*.gt.tsv) are read too
     ls -1 ${genotype_tables} > gt_list.txt
     ${params.svengers_bin} cohort-filter ${sites} \\
         --jobs ${task.cpus} \\

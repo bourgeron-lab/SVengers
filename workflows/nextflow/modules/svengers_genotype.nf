@@ -8,13 +8,13 @@ process SVENGERS_GENOTYPE {
     path members
 
     output:
-    tuple val(sample), path("${sample}.gt.tsv"), emit: table
+    tuple val(sample), path("${sample}.gt.npz"), emit: table
 
     script:
     """
     ${params.svengers_bin} genotype ${sites} \\
         --store ${store} \\
-        --out ${sample}.gt.tsv \\
+        --out ${sample}.gt.npz \\
         --members ${members} \\
         --config ${params.svengers_config}
     """

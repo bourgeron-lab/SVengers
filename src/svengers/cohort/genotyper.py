@@ -1,12 +1,15 @@
 """`svengers genotype`: force-genotype cohort sites in one sample, evidence-store only.
 
 Reads the sites VCF from `svengers merge` and this sample's evidence store —
-never the CRAM — and emits one genotype row per site. Sample-parallel by
+never the CRAM — and emits one genotype row per site: a binary table
+(``<sample>.gt.npz``, one row per site in sites order, see gtable.py) or,
+for debugging, the text table (GENOTYPE_COLUMNS). Sample-parallel by
 construction: run one job per sample, then assemble with `svengers cohort-filter`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import gzip
 import logging
@@ -36,7 +39,7 @@ _SR_TOL = 100  # bp tolerance around site breakpoints for SR support
 
 class StoreGenotyper:
     def __init__(self, store: EvidenceStore, config: Config,
-                 rewritten_baf: bool | None = None):
+                 rewritten_baf: bool | None = None, one_contig: bool = False):
         self.store = store
         self.config = config
         self.original_baf = not (config.genotype.rewritten_baf if rewritten_baf is None
@@ -53,8 +56,21 @@ class StoreGenotyper:
         self._data: dict[str, ContigData] = {}
         self._has_junctions: dict[str, bool] = {}
         self._junc: dict[str, dict] = {}
+        # one contig at a time: the depth track, BAF and junction arrays of
+        # the previous contig are dropped when the next one is asked for
+        # (sites VCFs are contig-sorted; a whole genome's arrays were kept)
+        self.one_contig = one_contig
+        self._current: str | None = None
+
+    def _enter(self, contig: str) -> None:
+        if self.one_contig and contig != self._current:
+            self._data.clear()
+            self._has_junctions.clear()
+            self._junc.clear()
+            self._current = contig
 
     def _contig_data(self, contig: str) -> ContigData | None:
+        self._enter(contig)
         if contig not in self._data:
             if not self.store.has_contig(contig):
                 self._data[contig] = None
@@ -85,6 +101,7 @@ class StoreGenotyper:
         reads decompress the same chunks over and over (profiled at ~9 sites/s
         on 238k cohort sites — days per cohort); in-memory searchsorted slices
         are ~100x faster for a few hundred MB per contig at most."""
+        self._enter(contig)
         if contig not in self._junc:
             length = 2**62  # whole contig
             pe = self.store.pe(contig, 0, length)
@@ -225,34 +242,74 @@ class InvGenotyper:
         }
 
 
+
+
 def read_own_sites(members: str | Path, sample: str) -> set[str]:
     """Site IDs nominated by ``sample``'s own passing calls, from the
-    ``site_id<TAB>sample`` table `svengers merge` writes beside the sites."""
-    tail = f"\t{sample}\n"
-    with gzip.open(members, "rt") if str(members).endswith(".gz") else open(members) as fh:
-        return {line.split("\t", 1)[0] for line in fh if line.endswith(tail)}
+    ``site_id<TAB>sample`` table `svengers merge` writes beside the sites.
+
+    The table lists every nominating sample of every site (~19 million
+    lines for a cohort of 2,670 genomes, read by each per-sample job): it
+    is decompressed in large chunks and this sample's lines are found with
+    bytes.find on ``<TAB>sample<NEWLINE>`` instead of a Python loop over
+    every line."""
+    needle = b"\t" + sample.encode() + b"\n"
+    own: set[str] = set()
+    opener = gzip.open if str(members).endswith(".gz") else open
+    rest = b""
+    with opener(members, "rb") as fh:
+        while chunk := fh.read(1 << 24):
+            chunk = rest + chunk
+            cut = chunk.rfind(b"\n") + 1
+            rest = chunk[cut:]
+            pos = chunk.find(needle, 0, cut)
+            while pos >= 0:
+                line = chunk.rfind(b"\n", 0, pos) + 1
+                own.add(chunk[line:chunk.index(b"\t", line)].decode())
+                pos = chunk.find(needle, pos + len(needle), cut)
+    return own
+
+
+def _tsv_format(out: str | Path) -> bool:
+    s = str(out)
+    return s.endswith((".tsv", ".tsv.gz", ".txt"))
 
 
 def run_genotype(
     sites_vcf: str | Path,
     store_path: str | Path,
-    out_tsv: str | Path,
+    out: str | Path,
     config: Config,
     members: str | Path | None = None,
+    fmt: str = "auto",
 ) -> int:
+    """Genotype every site of ``sites_vcf`` in one sample. ``fmt``: 'npz'
+    (the binary table of gtable.py, one row per site in sites order),
+    'tsv' (the text table, GENOTYPE_COLUMNS, for debugging) or 'auto' (text
+    when ``out`` ends in .tsv, binary otherwise)."""
+    from .gtable import SiteList, TableBuilder
+
+    if fmt == "auto":
+        fmt = "tsv" if _tsv_format(out) else "npz"
+    if fmt not in ("npz", "tsv"):
+        raise ValueError(f"unknown genotype table format {fmt!r} (npz or tsv)")
     store = EvidenceStore(store_path)
-    gtr = StoreGenotyper(store, config)
+    gtr = StoreGenotyper(store, config, one_contig=True)
     own = read_own_sites(members, store.sample) if members else set()
+    sites_list = SiteList(sites_vcf, ids=False) if fmt == "npz" else None
+    table = TableBuilder(sites_list.n) if sites_list is not None else None
     n = 0
     with (
         pysam.VariantFile(str(sites_vcf)) as sites,
-        open(out_tsv, "w", newline="") as fh,
+        open(out, "w", newline="") if fmt == "tsv" else contextlib.nullcontext() as fh,
     ):
-        writer = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
-        writer.writeheader()
+        writer = None
+        if fh is not None:
+            writer = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
+            writer.writeheader()
         spec = spec_coords(sites.header)
         inv_gtr = None
-        for rec in sites:
+        for i, rec in enumerate(sites):
             if rec.info["SVTYPE"] == "INV":
                 if inv_gtr is None:
                     inv_gtr = InvGenotyper(store, config)
@@ -262,8 +319,14 @@ def run_genotype(
                 row = gtr.genotype_site(rec.id, rec.contig, *span(rec, spec), rec.info["SVTYPE"],
                                         own=rec.id in own)
             if row is not None:
-                writer.writerow(row)
+                if writer is not None:
+                    writer.writerow(row)
+                else:
+                    table.set_row(i, row)
                 n += 1
+    if table is not None:
+        table.save(out, store.sample, sites_list.digest,
+                   ploidy_x=gtr.ploidy.get("chrX", gtr.ploidy.get("X", -1)))
     logger.info("genotype: %s -> %d site genotypes (%d nominated by its own calls)",
                 store.sample, n, len(own))
     return n

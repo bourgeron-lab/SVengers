@@ -18,6 +18,7 @@ hold an open htslib handle at that point (handles must not cross fork).
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 from collections.abc import Callable, Iterable, Iterator
@@ -106,10 +107,19 @@ def pmap(fn: Callable, items: Iterable, jobs: int) -> Iterator:
     if jobs <= 1 or len(items) <= 1:
         yield from map(fn, items)
         return
-    with ProcessPoolExecutor(
-        max_workers=min(jobs, len(items)), mp_context=get_context("fork")
-    ) as pool:
-        yield from pool.map(fn, items)
+    # Objects the parent built before the fork move to the permanent
+    # generation: a collection in a worker would otherwise write the
+    # reference-count / GC header of every one of them, copying the pages
+    # the fork meant to share (merge forks on millions of member calls).
+    gc.collect()
+    gc.freeze()
+    try:
+        with ProcessPoolExecutor(
+            max_workers=min(jobs, len(items)), mp_context=get_context("fork")
+        ) as pool:
+            yield from pool.map(fn, items)
+    finally:
+        gc.unfreeze()
 
 
 # the empty block every BGZF file ends with (SAM spec, 4.1.2)

@@ -10,9 +10,11 @@ request:
 The chain is the production one (Nextflow wrapper), each step a separate
 `svengers` process: call on the fast path (CRAM for junctions, 1 kb depth and
 VAF bedgraphs) for the three samples, filter with models/v15, mosaic, merge,
-genotype (with the members table), cohort-filter, ped-annotate with the own
-calls, bnd, report with the family events and export. The son is also called
-on the self-contained CRAM path (100 bp bins, no bedgraph). No panel of
+genotype (with the members table; binary .gt.npz tables), cohort-filter,
+ped-annotate with the own calls, bnd, report with the family events and
+export. The son is also called on the self-contained CRAM path (100 bp
+bins, no bedgraph), and the genotype tables are also written as text and
+assembled apart (same cohort VCF expected). No panel of
 normals yet: the fixture has no normals to build one from.
 
 Outputs are compared as text after normalisation: timestamps, paths and the
@@ -88,16 +90,27 @@ def golden_run(tmp_path_factory) -> Path:
     cohort.mkdir()
     _svengers("merge", *[run / "samples" / s / f"{s}.filtered.vcf.gz" for s in SAMPLES],
               "--out", cohort / "sites.vcf.gz", "--fasta", fasta, log=logs / "merge.log")
-    gts = []
+    gts, gts_text = [], []
     for s in SAMPLES:
-        out = run / "genotypes" / f"{s}.gt.tsv"
+        out = run / "genotypes" / f"{s}.gt.npz"
         out.parent.mkdir(exist_ok=True)
         _svengers("genotype", cohort / "sites.vcf.gz", "--store",
                   run / "samples" / s / f"{s}.evidence.zarr", "--out", out,
                   "--members", cohort / "sites.members.tsv.gz", log=logs / f"{s}.genotype.log")
         gts += ["--genotypes", out]
+        # the text table (debugging, and the runs before 3.0) must give the same cohort VCF
+        text = base / "genotypes_text" / f"{s}.gt.tsv"
+        text.parent.mkdir(exist_ok=True)
+        _svengers("genotype", cohort / "sites.vcf.gz", "--store",
+                  run / "samples" / s / f"{s}.evidence.zarr", "--out", text, "--format", "tsv",
+                  "--members", cohort / "sites.members.tsv.gz",
+                  log=logs / f"{s}.genotype_text.log")
+        gts_text += ["--genotypes", text]
     _svengers("cohort-filter", cohort / "sites.vcf.gz", *gts, "--out", cohort / "cohort.vcf.gz",
               "--pedigree", ped, log=logs / "cohort_filter.log")
+    _svengers("cohort-filter", cohort / "sites.vcf.gz", *gts_text, "--out",
+              base / "genotypes_text" / "cohort.vcf.gz", "--pedigree", ped,
+              log=logs / "cohort_filter_text.log")
     _svengers("ped-annotate", cohort / "cohort.vcf.gz", "--pedigree", ped,
               "--out-report", cohort / "mendel_report.tsv",
               "--out-summary", cohort / "mendel_summary.tsv",
@@ -206,6 +219,18 @@ def test_golden_outputs(golden_run):
             "SVENGERS_UPDATE_GOLDEN=1 pytest tests/test_golden.py, and explain the diff "
             "in the pull request):\n" + "\n".join(diffs)[:20000]
         )
+
+
+def test_text_genotype_tables_give_the_same_cohort_vcf(golden_run):
+    """The binary genotype tables (.gt.npz) and the text ones give the same
+    cohort VCF, byte for byte once decompressed (header included)."""
+    def text(p: Path) -> bytes:
+        with gzip.open(p, "rb") as fh:
+            return fh.read()
+
+    binary = text(golden_run / "run" / "cohort" / "cohort.vcf.gz")
+    assert binary == text(golden_run / "genotypes_text" / "cohort.vcf.gz")
+    assert len(binary.splitlines()) > 50
 
 
 def test_fixture_events_are_called(golden_run):
