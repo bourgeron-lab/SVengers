@@ -150,6 +150,7 @@ def test_sr_index_matches_linear_scan():
         SR_RIGHT_CLIP,
         SRBreakpoint,
         _nearest_sr,
+        _SRArrayIndex,
         _SRIndex,
     )
 
@@ -158,8 +159,11 @@ def test_sr_index_matches_linear_scan():
                         n=rng.randint(2, 6), mean_mapq=60.0, max_cliplen=30) for _ in range(2000)]
     bps.sort(key=lambda b: b.pos)
     idx = _SRIndex(bps)
+    arr = _SRArrayIndex({k: np.array([getattr(b, k) for b in bps]) for k in ("pos", "side", "n")})
     for _ in range(3000):
         lo = rng.randrange(0, 50_000)
         hi = lo + rng.randrange(0, 1500)
         side = rng.choice((SR_LEFT_CLIP, SR_RIGHT_CLIP))
-        assert idx.nearest(side, lo, hi) is _nearest_sr(bps, side, lo, hi)
+        best = _nearest_sr(bps, side, lo, hi)
+        assert idx.nearest(side, lo, hi) is best
+        assert arr.nearest(side, lo, hi) == (None if best is None else (best.pos, best.n))

@@ -32,7 +32,7 @@ import numpy as np
 
 from ..config import BreakpointConfig
 from ..extract.store import SR_RIGHT_CLIP
-from .cluster import Junction, cluster_sr
+from .cluster import Junction, sr_pileups
 
 logger = logging.getLogger(__name__)
 
@@ -119,11 +119,15 @@ def recover_junctions(
     """Realign clip sequences at SR pileups -> precise DEL/DUP junctions."""
     if not len(sr.get("pos", ())) or not sr_seq:
         return []
-    pileups = cluster_sr(sr, config)
-    if not pileups:
+    piles = sr_pileups(sr, config)
+    n_pileups = len(piles["pos"])
+    if not n_pileups:
         return []
     # runtime guard: strongest pileups first, stop at the alignment budget
-    pileups = sorted(pileups, key=lambda b: (-b.n, -b.max_cliplen))
+    # (a stable sort on (-n, -max_cliplen), as sorted() on the pileup objects)
+    rank = np.lexsort((-piles["max_cliplen"], -piles["n"]))
+    pile_pos = piles["pos"][rank].tolist()
+    pile_side = piles["side"][rank].tolist()
     budget = config.resolve_max_alignments
     n_aligned = 0
     n_skipped_pileups = 0
@@ -147,22 +151,22 @@ def recover_junctions(
     # candidate adjacencies: (svtype, start, end) -> [homlen-capable evidence count]
     votes: dict[tuple[str, int, int], int] = defaultdict(int)
 
-    for bp in pileups:
-        if n_aligned >= budget:
-            n_skipped_pileups += 1
-            continue
+    for k, (bp_pos, bp_side) in enumerate(zip(pile_pos, pile_side, strict=True)):
+        if n_aligned >= budget:   # never decreases: every later pileup is skipped
+            n_skipped_pileups = n_pileups - k
+            break
         # clips belonging to this pileup, longest first, capped
-        if bp.side not in by_side:
+        if bp_side not in by_side:
             continue
-        sorted_pos, sorted_idx = by_side[bp.side]
-        lo = np.searchsorted(sorted_pos, bp.pos - config.sr_pos_tolerance, "left")
-        hi = np.searchsorted(sorted_pos, bp.pos + config.sr_pos_tolerance, "right")
+        sorted_pos, sorted_idx = by_side[bp_side]
+        lo = np.searchsorted(sorted_pos, bp_pos - config.sr_pos_tolerance, "left")
+        hi = np.searchsorted(sorted_pos, bp_pos + config.sr_pos_tolerance, "right")
         sel = sorted_idx[lo:hi]
         if len(sel) == 0:
             continue
         sel = sel[np.argsort(-clip_all[sel])][: config.resolve_max_clips]
-        w_lo = max(bp.pos - window, 0)
-        w_hi = min(bp.pos + window, len(ref))
+        w_lo = max(bp_pos - window, 0)
+        w_hi = min(bp_pos + window, len(ref))
         ref_win = ref[w_lo:w_hi]
         if len(ref_win) < 50:
             continue
@@ -177,7 +181,7 @@ def recover_junctions(
             if score < _MATCH * config.resolve_min_identity * len(query):
                 continue
             p = int(pos_all[idx])
-            if bp.side == SR_RIGHT_CLIP:
+            if bp_side == SR_RIGHT_CLIP:
                 q = w_lo + rs      # where the post-junction sequence starts
                 if q > p + config.min_size:
                     key = ("DEL", p, q)
@@ -240,11 +244,11 @@ def recover_junctions(
         logger.warning(
             "hidden splits: alignment budget %d exhausted, %d/%d weakest "
             "pileups skipped (wavy/noisy depth profile?)",
-            budget, n_skipped_pileups, len(pileups),
+            budget, n_skipped_pileups, n_pileups,
         )
     logger.debug(
         "hidden splits: %d pileups -> %d junctions (%d DUP)",
-        len(pileups), len(junctions),
+        n_pileups, len(junctions),
         sum(1 for j in junctions if j.svtype == "DUP"),
     )
     return junctions
