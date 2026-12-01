@@ -1441,8 +1441,10 @@ Nextflow resources (`workflows/nextflow/nextflow.config`, scaled with the retry 
 | `SVENGERS_MOSAIC` | 1 | 4 GB × attempt | 1 h |
 | `SVENGERS_REPORT` | 16 | 48 GB × attempt | 12 h |
 
-24 GB covers 2,664 of 2,670 genomes of the largest cohort (p99 16 GB); genomes sequenced
-at ~90× are killed at 24 GB and finish at 72 GB. Only resource failures are retried
+24 GB covers 2,664 of 2,670 genomes of the largest cohort (p99 16 GB); junction-dense
+genomes (normal depth but about five times the usual chimeric, supplementary-aligned reads,
+hence millions of clip pileups per chromosome) use about 64 GB: they are killed at 24 GB and
+finish at 72 GB. Only resource failures are retried
 (exit status 104, 130-145 or 247; `svengers` exits 137 when one of its worker processes is
 killed); a Python error fails the task at once. The Nextflow trace's `peak_rss` adds up
 the memory of every process of a task, counting the pages forked workers share with their
