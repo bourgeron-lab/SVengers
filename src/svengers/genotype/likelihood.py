@@ -21,8 +21,7 @@ import logging
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import gammaln
-from scipy.stats import beta as beta_dist
+from scipy.special import betaln, gammaln, xlog1py, xlogy
 from scipy.stats import poisson
 
 from ..config import GenotypeConfig
@@ -91,11 +90,37 @@ def _baf_loglik(
     means = [i / cn for i in range(1, cn)] or [0.5]
     v = np.clip(vaf, 1e-3, 1 - 1e-3)
     parts = np.stack(
-        [beta_dist.logpdf(v, m * concentration, (1 - m) * concentration) for m in means]
+        [_beta_logpdf(v, m * concentration, (1 - m) * concentration) for m in means]
     )
     m = parts.max(axis=0)
     site_ll = m + np.log(np.exp(parts - m).mean(axis=0))
     return float(site_ll.sum() * weight)
+
+
+def _beta_logpdf(x: np.ndarray, a: float, b: float) -> np.ndarray:
+    """scipy.stats.beta.logpdf(x, a, b) for x inside (0, 1) and a, b > 0,
+    without the generic distribution machinery: the same expression scipy
+    evaluates (x promoted to float64 as it does), so the same bits."""
+    x = np.asarray(x, dtype=np.promote_types(np.asarray(x).dtype, np.float64))
+    lp = xlog1py(b - 1.0, -x) + xlogy(a - 1.0, x)
+    lp -= betaln(a, b)
+    return lp
+
+
+def _baf_window(data: ContigData, start: int, end: int) -> np.ndarray:
+    """VAFs of the BAF sites in [start, end): two binary searches on the
+    positions (sorted, as read from the store or a tabix file) instead of a
+    mask over the contig's sites per call; the mask if they are not sorted."""
+    pos = data.baf_pos
+    cached = getattr(data, "_baf_sorted", None)
+    if cached is None or cached[0] is not pos:
+        cached = (pos, bool(len(pos) < 2 or (pos[1:] >= pos[:-1]).all()))
+        data._baf_sorted = cached
+    if not cached[1]:
+        return data.baf_vaf[(pos >= start) & (pos < end)]
+    lo = int(np.searchsorted(pos, np.int64(start), "left"))
+    hi = int(np.searchsorted(pos, np.int64(end), "left"))
+    return data.baf_vaf[lo:max(lo, hi)]
 
 
 def _flank_ratio(data: "ContigData", b0: int, b1: int) -> float:
@@ -150,8 +175,7 @@ class Genotyper:
         ratio = data.ratio[b0:b1][~sel_mask]
         xsd = data.extra_sd[b0:b1][~sel_mask] if data.extra_sd is not None else None
 
-        sel_baf = (data.baf_pos >= call.start) & (data.baf_pos < call.end)
-        vaf_all = data.baf_vaf[sel_baf]
+        vaf_all = _baf_window(data, call.start, call.end)
         hets = vaf_all[(vaf_all > 0.15) & (vaf_all < 0.85)]
         call.baf_n = int(len(hets))
         if len(hets):
