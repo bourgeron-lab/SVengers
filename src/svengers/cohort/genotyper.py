@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import gzip
 import logging
+import re
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,7 @@ _SR_TOL = 100  # bp tolerance around site breakpoints for SR support
 
 class StoreGenotyper:
     def __init__(self, store: EvidenceStore, config: Config,
-                 rewritten_baf: bool | None = None):
+                 rewritten_baf: bool | None = None, one_contig: bool = False):
         self.store = store
         self.config = config
         self.original_baf = not (config.genotype.rewritten_baf if rewritten_baf is None
@@ -53,8 +54,21 @@ class StoreGenotyper:
         self._data: dict[str, ContigData] = {}
         self._has_junctions: dict[str, bool] = {}
         self._junc: dict[str, dict] = {}
+        # one contig at a time: the depth track, BAF and junction arrays of
+        # the previous contig are dropped when the next one is asked for
+        # (sites VCFs are contig-sorted; a whole genome's arrays were kept)
+        self.one_contig = one_contig
+        self._current: str | None = None
+
+    def _enter(self, contig: str) -> None:
+        if self.one_contig and contig != self._current:
+            self._data.clear()
+            self._has_junctions.clear()
+            self._junc.clear()
+            self._current = contig
 
     def _contig_data(self, contig: str) -> ContigData | None:
+        self._enter(contig)
         if contig not in self._data:
             if not self.store.has_contig(contig):
                 self._data[contig] = None
@@ -85,6 +99,7 @@ class StoreGenotyper:
         reads decompress the same chunks over and over (profiled at ~9 sites/s
         on 238k cohort sites — days per cohort); in-memory searchsorted slices
         are ~100x faster for a few hundred MB per contig at most."""
+        self._enter(contig)
         if contig not in self._junc:
             length = 2**62  # whole contig
             pe = self.store.pe(contig, 0, length)
@@ -225,12 +240,28 @@ class InvGenotyper:
         }
 
 
+
+
 def read_own_sites(members: str | Path, sample: str) -> set[str]:
     """Site IDs nominated by ``sample``'s own passing calls, from the
-    ``site_id<TAB>sample`` table `svengers merge` writes beside the sites."""
-    tail = f"\t{sample}\n"
-    with gzip.open(members, "rt") if str(members).endswith(".gz") else open(members) as fh:
-        return {line.split("\t", 1)[0] for line in fh if line.endswith(tail)}
+    ``site_id<TAB>sample`` table `svengers merge` writes beside the sites.
+
+    The table lists every nominating sample of every site (millions of
+    lines on a large cohort, read by each of the per-sample jobs): it is
+    decompressed in large chunks and this sample's lines are found by a
+    regular expression instead of a Python loop over every line."""
+    pat = re.compile(rb"^([^\t\n]*)\t(?:[^\n]*\t)?" + re.escape(sample.encode()) + rb"\n",
+                     re.MULTILINE)
+    own: set[str] = set()
+    opener = gzip.open if str(members).endswith(".gz") else open
+    rest = b""
+    with opener(members, "rb") as fh:
+        while chunk := fh.read(1 << 24):
+            chunk = rest + chunk
+            cut = chunk.rfind(b"\n") + 1
+            rest = chunk[cut:]
+            own.update(m.decode() for m in pat.findall(chunk, 0, cut))
+    return own
 
 
 def run_genotype(
@@ -241,7 +272,7 @@ def run_genotype(
     members: str | Path | None = None,
 ) -> int:
     store = EvidenceStore(store_path)
-    gtr = StoreGenotyper(store, config)
+    gtr = StoreGenotyper(store, config, one_contig=True)
     own = read_own_sites(members, store.sample) if members else set()
     n = 0
     with (

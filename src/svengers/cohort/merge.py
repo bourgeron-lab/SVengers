@@ -37,7 +37,7 @@ def _median(values: list[int]) -> int:
     return int(mid)
 
 
-@dataclass
+@dataclass(slots=True)
 class MemberCall:
     sample: str
     start: int
@@ -49,7 +49,7 @@ class MemberCall:
     junction: bool = False  # SOURCE BOTH or JUNCTION: discordant pairs / split reads
 
 
-@dataclass
+@dataclass(slots=True)
 class SiteCluster:
     svtype: str
     members: list[MemberCall] = field(default_factory=list)
