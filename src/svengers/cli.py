@@ -503,6 +503,10 @@ def cohort_filter(
         1.25, help="DeNovoExcess: a de novo DUP child with RD at or above this has depth support (not counted)"
     ),
     jobs: int = typer.Option(0, help="Worker processes (0 = every allowed CPU)"),
+    mmap: bool = typer.Option(
+        False, "--mmap/--no-mmap",
+        help="Read the genotype tables through memory maps instead of positioned reads (same speed; the mapped pages count in each worker's RSS)",
+    ),
 ) -> None:
     """Assemble genotype tables into a cohort VCF with AF/HWE/artifact metrics.
     With a --pedigree, the trios flag LowTransmission and DeNovoExcess sites."""
@@ -533,7 +537,7 @@ def cohort_filter(
             "denovo_excess_frac": denovo_excess_frac,
             "denovo_rd_del": denovo_rd_del, "denovo_rd_dup": denovo_rd_dup,
         },
-        jobs=resolve_jobs(jobs),
+        jobs=resolve_jobs(jobs), mmap=mmap,
     )
     typer.echo(
         f"{counts['sites']} sites, {counts['pass']} PASS, {counts['artifact']} CohortArtifact "

@@ -173,8 +173,7 @@ CHRY_MIN_SIZE = 1000   # one bin of the depth tracks (fast_bin_size)
 def hemizygous_x(tables: dict, samples: list[str], x_sites):
     """Per sample (in ``samples`` order): one chrX copy, from the median copy
     number of its 0/0 genotypes on the chrX sites (``x_sites``: indices).
-    ``tables[s]``: columns by name (memory-mapped GenotypeTable: only the
-    chrX rows are read)."""
+    ``tables[s]``: columns by name (the chrX rows alone in cohort-filter)."""
     import numpy as np
 
     out = np.zeros(len(samples), dtype=bool)
@@ -351,12 +350,13 @@ def _block_columns(tables: list, i0: int, i1: int) -> dict:
     """Rows [i0, i1) of every sample's table as (sites x samples) arrays."""
     import numpy as np
 
-    out = {}
-    for name in ("nalt", "gq", "cn", "rd", "pe", "sr", "rq"):
-        a = np.empty((i1 - i0, len(tables)), dtype=tables[0][name].dtype)
-        for k, t in enumerate(tables):
-            a[:, k] = t[name][i0:i1]
-        out[name] = a
+    from .gtable import COLUMNS
+
+    names = ("nalt", "gq", "cn", "rd", "pe", "sr", "rq")
+    out = {k: np.empty((i1 - i0, len(tables)), dtype=COLUMNS[k][0]) for k in names}
+    for k, t in enumerate(tables):
+        for name, col in t.block(names, i0, i1).items():
+            out[name][:, k] = col
     return out
 
 
@@ -378,8 +378,8 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     """Sites [i0, i1) of the sites VCF as cohort records, to ``part`` (BGZF
     or plain text, no header); returns the FILTER counts.
 
-    The genotype rows of the block are read from the memory-mapped tables
-    (the parent holds no samples x sites array). The site columns (CHROM to
+    The genotype rows of the block are read from the tables in place (the
+    parent holds no samples x sites array). The site columns (CHROM to
     INFO) are written by pysam from a header without samples, the sample
     columns by fmtcols for the whole block: the same text as setting each
     sample's FORMAT fields on a pysam record, which cost ~6 ms a record at
@@ -603,7 +603,11 @@ def _convert_one(task: tuple[str, str]) -> str:
 
 
 def _hemizygous_one(k: int) -> bool:
-    return bool(hemizygous_x({"s": _SHARED["tables"][k]}, ["s"], _SHARED["x_sites"])[0])
+    import numpy as np
+
+    x = _SHARED["x_sites"]
+    rows = _SHARED["tables"][k].take(("cn", "nalt"), x)
+    return bool(hemizygous_x({"s": rows}, ["s"], np.arange(len(x)))[0])
 
 
 def run_cohort_filter(
@@ -620,17 +624,19 @@ def run_cohort_filter(
     known_artifacts: bool = True,
     trio: dict | None = None,
     jobs: int = 1,
+    mmap: bool = False,
 ) -> dict[str, int]:
     """Assemble the per-sample genotype tables (``genotype_tsvs``: binary
     ``.gt.npz`` tables, or text tables of earlier runs, converted to binary
     in a temporary directory first) into the cohort VCF.
 
-    The tables are memory-mapped, never loaded: the sites are cut into
+    The tables are never loaded whole: the sites are cut into
     blocks of ``block_rows`` sites, each worker reads rows [i0, i1) of
     every table and writes its block's records, and the blocks are joined
     in site order, so the records are identical whatever ``jobs``. ``trio``
     overrides ``TRIO_DEFAULTS`` (LowTransmission / DeNovoExcess
-    thresholds); the trio flags need a ``pedigree``."""
+    thresholds); the trio flags need a ``pedigree``. ``mmap``: read the
+    tables through memory maps instead of positioned reads (gtable)."""
     import shutil
     import tempfile
 
@@ -638,7 +644,7 @@ def run_cohort_filter(
 
     from ..parallel import concat_bgzf, concat_text, pmap
     from .fmtcols import warm_up
-    from .gtable import SiteList, is_binary, open_table
+    from .gtable import SiteList, allow_open_files, is_binary, open_table
 
     paths = [str(p) for p in genotype_tsvs]
     text = [p for p in paths if not is_binary(p)]
@@ -650,6 +656,7 @@ def run_cohort_filter(
     mode = "wz" if gz else "w"
     tmp = tempfile.mkdtemp(prefix=".cohort_parts_", dir=Path(out_path).parent)
     _SHARED.clear()
+    tables: dict = {}
     try:
         # text tables of earlier runs: binary copies in the temporary directory
         converted: dict[str, tuple[str, str]] = {}
@@ -661,16 +668,21 @@ def run_cohort_filter(
             for (src, dst), sample in zip(todo, pmap(_convert_one, todo, jobs), strict=True):
                 converted[src] = (dst, sample)
             _SHARED.clear()
-        tables = {}
+        # a map or a held descriptor per table, in every worker
+        held = allow_open_files(len(paths) + 256)
+        if not held:
+            logger.warning("cohort-filter: open-file limit below %d tables: each read opens "
+                           "its table%s", len(paths), " (no memory map)" if mmap else "")
+        mapped, keep_fd = mmap and held, held
         for path in paths:
             if path in converted:
                 dst, sample = converted[path]
                 if not sample:
                     logger.warning("Empty genotype table: %s", path)
                     continue
-                t = open_table(dst)
+                t = open_table(dst, mapped=mapped, keep_fd=keep_fd)
             else:
-                t = open_table(path)
+                t = open_table(path, mapped=mapped, keep_fd=keep_fd)
                 t.check(sites)
                 if t.n_genotyped == 0:   # the text table had no row
                     logger.warning("Empty genotype table: %s", path)
@@ -680,7 +692,7 @@ def run_cohort_filter(
         if not samples:
             raise ValueError("No genotype tables to assemble")
         logger.info(
-            "cohort-filter: %d samples x %d sites (%.1f GB of tables, memory-mapped)",
+            "cohort-filter: %d samples x %d sites (%.1f GB of tables, read in place)",
             len(samples), n_sites, len(samples) * n_sites * 21 / 1e9,
         )
         founders = (
@@ -741,6 +753,8 @@ def run_cohort_filter(
         (concat_bgzf if gz else concat_text)(parts, out_path)
     finally:
         _SHARED.clear()
+        for t in tables.values():
+            t.close()
         shutil.rmtree(tmp, ignore_errors=True)
     if gz:
         pysam.tabix_index(out_path, preset="vcf", force=True)

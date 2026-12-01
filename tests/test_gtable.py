@@ -115,7 +115,7 @@ def _text(path) -> bytes:
 def test_table_round_trip_and_site_list_check(tmp_path):
     sites = _sites(tmp_path / "sites.vcf.gz")
     text, binary = _tables(tmp_path, sites, n_samples=2)
-    t = open_table(binary[0])
+    t = open_table(binary[0], mapped=True)
     assert t.sample == "S00" and t.n_sites == len(sites)
     assert {k: t[k].dtype for k in COLUMNS} == {k: dt for k, (dt, _) in COLUMNS.items()}
     assert sum(dt.itemsize for dt, _ in COLUMNS.values()) == 21   # bytes per site
@@ -136,7 +136,7 @@ def test_table_round_trip_and_site_list_check(tmp_path):
     site_idx = {s[0]: i for i, s in enumerate(sites)}
     sl = SiteList(tmp_path / "sites.vcf.gz")
     assert tsv_to_table(text[0], tmp_path / "conv.gt.npz", site_idx, len(sites), sl.digest) == "S00"
-    c = open_table(tmp_path / "conv.gt.npz")
+    c = open_table(tmp_path / "conv.gt.npz")   # positioned reads
     for k in ("nalt", "gq", "cn", "pe", "sr", "rq"):
         called = t["nalt"] >= 0
         assert np.array_equal(c[k][called], t[k][called]), k
@@ -173,6 +173,20 @@ def test_binary_and_text_tables_give_the_same_cohort_vcf(tmp_path, jobs):
     run_cohort_filter(tmp_path / "sites.vcf.gz", text[:5] + binary[5:] + [empty],
                       tmp_path / "m.vcf.gz", pedigree=ped, jobs=jobs)
     assert _text(tmp_path / "m.vcf.gz") == _text(tmp_path / "b.vcf.gz")
+    # memory maps, and an open-file limit below one descriptor per table
+    run_cohort_filter(tmp_path / "sites.vcf.gz", binary, tmp_path / "mm.vcf.gz",
+                      pedigree=ped, jobs=jobs, mmap=True)
+    assert _text(tmp_path / "mm.vcf.gz") == _text(tmp_path / "b.vcf.gz")
+    from svengers.cohort import gtable
+
+    real = gtable.allow_open_files
+    gtable.allow_open_files = lambda n: False
+    try:
+        run_cohort_filter(tmp_path / "sites.vcf.gz", binary, tmp_path / "u.vcf.gz",
+                          pedigree=ped, jobs=jobs, mmap=True)
+    finally:
+        gtable.allow_open_files = real
+    assert _text(tmp_path / "u.vcf.gz") == _text(tmp_path / "b.vcf.gz")
     vcf = pysam.VariantFile(str(tmp_path / "b.vcf.gz"))
     assert list(vcf.header.samples) == [f"S{k:02d}" for k in range(14)]
     # the men's single chrX: from the chrX rows of each table

@@ -3,8 +3,8 @@
 One row per site of the sites VCF, IN FILE ORDER: a row has no site ID, the
 row number is the site. Each column is a ``.npy`` member of an uncompressed
 (stored) ``.npz``, so ``numpy.load`` reads the file and `cohort-filter`
-memory-maps each column in place (:func:`open_table`) and reads rows
-[i0, i1) of every sample for a block of sites.
+reads rows [i0, i1) of each column of every sample in place, for a block
+of sites (:class:`GenotypeTable`: positioned reads, or a memory map).
 
 Columns (missing value in brackets):
 
@@ -37,6 +37,7 @@ the values the text loader used to keep (GQ, CN, PE/SR caps included).
 from __future__ import annotations
 
 import hashlib
+import os
 import struct
 import zipfile
 from pathlib import Path
@@ -158,31 +159,82 @@ def save_table(path: str | Path, cols: dict[str, np.ndarray], sample: str, sites
 
 
 class GenotypeTable:
-    """One ``.gt.npz`` opened read-only: metadata, and the columns as views
-    of one memory map of the file (pages are read when a slice is used)."""
+    """One ``.gt.npz`` opened read-only: metadata, and the columns, read by
+    rows (``block`` / ``rows`` / ``take``) in one of three ways:
 
-    def __init__(self, path: str | Path):
+    - ``mapped``: views of one memory map of the file;
+    - ``keep_fd`` (default): positioned reads (pread) on a descriptor held
+      open (inherited by forked workers; pread does not move a shared offset);
+    - neither: positioned reads, the file opened for each read.
+
+    Same speed in the scale test (2,670 tables), but each worker's RSS
+    counts the mapped pages it touched (1.5 GB a worker against 0.3 GB with
+    pread, the process tree 22 GB against 4 GB): clean page cache either
+    way, but RSS-summing accounting (Nextflow trace, SLURM jobacct) would
+    see it. A map or a held descriptor costs one descriptor per table
+    (:func:`allow_open_files`)."""
+
+    def __init__(self, path: str | Path, mapped: bool = False, keep_fd: bool = True):
         self.path = str(path)
-        members = _stored_members(self.path)
-        mm = np.memmap(self.path, dtype=np.uint8, mode="r")
-        self.cols: dict[str, np.ndarray] = {}
+        self.layout = _stored_members(self.path)
         meta: dict[str, np.ndarray] = {}
-        for name, (dtype, shape, offset) in members.items():
-            nbytes = int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
-            if name in COLUMNS:
-                self.cols[name] = mm[offset:offset + nbytes].view(dtype).reshape(shape)
-            else:
-                meta[name] = np.array(mm[offset:offset + nbytes].view(dtype).reshape(shape))
-        if str(meta.get("format", "")) != FORMAT_TAG or set(self.cols) != set(COLUMNS):
+        with open(self.path, "rb") as fh:
+            for name, (dtype, shape, offset) in self.layout.items():
+                if name not in COLUMNS:
+                    count = int(np.prod(shape, dtype=np.int64))
+                    fh.seek(offset)
+                    meta[name] = np.frombuffer(fh.read(count * dtype.itemsize),
+                                               dtype=dtype).reshape(shape)
+        if str(meta.get("format", "")) != FORMAT_TAG or not set(COLUMNS) <= set(self.layout):
             raise ValueError(f"{path}: not a {FORMAT_TAG} genotype table")
         self.sample = str(meta["sample"])
         self.n_sites = int(meta["n_sites"])
         self.sites_digest = str(meta["sites_digest"])
         self.n_genotyped = int(meta["n_genotyped"])
         self.ploidy_x = int(meta["ploidy_x"])
+        self.mapped = mapped
+        self.fd = os.open(self.path, os.O_RDONLY) if keep_fd and not mapped else None
+        self.cols: dict[str, np.ndarray] = {}
+        if mapped:
+            mm = np.memmap(self.path, dtype=np.uint8, mode="r")
+            for name in COLUMNS:
+                dtype, shape, offset = self.layout[name]
+                nbytes = int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
+                self.cols[name] = mm[offset:offset + nbytes].view(dtype).reshape(shape)
 
     def __getitem__(self, column: str) -> np.ndarray:
-        return self.cols[column]
+        return self.cols[column] if self.mapped else self.rows(column, 0, self.n_sites)
+
+    def block(self, names, i0: int, i1: int) -> dict[str, np.ndarray]:
+        """Rows [i0, i1) of the columns ``names``."""
+        if self.mapped:
+            return {k: self.cols[k][i0:i1] for k in names}
+        out = {}
+        fd = self.fd if self.fd is not None else os.open(self.path, os.O_RDONLY)
+        try:
+            for k in names:
+                dtype, _shape, offset = self.layout[k]
+                n = (i1 - i0) * dtype.itemsize
+                buf = os.pread(fd, n, offset + i0 * dtype.itemsize)
+                if len(buf) != n:
+                    raise ValueError(f"{self.path}: truncated column {k}")
+                out[k] = np.frombuffer(buf, dtype=dtype)
+        finally:
+            if fd != self.fd:
+                os.close(fd)
+        return out
+
+    def rows(self, name: str, i0: int, i1: int) -> np.ndarray:
+        return self.block((name,), i0, i1)[name]
+
+    def take(self, names, idx: np.ndarray) -> dict[str, np.ndarray]:
+        """Rows ``idx`` (sorted indices) of the columns ``names``: one read of
+        the span they cover."""
+        if len(idx) == 0:
+            return {k: np.zeros(0, dtype=COLUMNS[k][0]) for k in names}
+        lo, hi = int(idx[0]), int(idx[-1]) + 1
+        span = self.block(names, lo, hi)
+        return {k: v[idx - lo] for k, v in span.items()}
 
     def check(self, sites: SiteList) -> None:
         if self.n_sites != sites.n or self.sites_digest != sites.digest:
@@ -193,8 +245,40 @@ class GenotypeTable:
             )
 
 
-def open_table(path: str | Path) -> GenotypeTable:
-    return GenotypeTable(path)
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+        self.cols = {}
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - interpreter shutdown
+            pass
+
+
+def open_table(path: str | Path, mapped: bool = False, keep_fd: bool = True) -> GenotypeTable:
+    return GenotypeTable(path, mapped=mapped, keep_fd=keep_fd)
+
+
+def allow_open_files(n: int) -> bool:
+    """Raise the soft open-file limit to ``n`` if the hard limit allows it
+    (one descriptor per memory-mapped or held table, inherited by every
+    worker);
+    False when it cannot be reached."""
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft >= n:
+        return True
+    if hard != resource.RLIM_INFINITY and hard < n:
+        return False
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (n, hard))
+    except (ValueError, OSError):
+        return False
+    return True
 
 
 def _stored_members(path: str) -> dict[str, tuple[np.dtype, tuple, int]]:
