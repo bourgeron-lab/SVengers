@@ -23,6 +23,8 @@ process SVENGERS_REPORT {
         + (params.clingen_regions ? "--clingen-regions '${params.clingen_regions}'" : "")
     def segdup_arg = params.segdup_bed ? "--segdup-bed '${params.segdup_bed}'" : ""
     def lcr_arg = params.lcr_bed ? "--lcr-bed '${params.lcr_bed}'" : ""
+    // resolved here: inside the task's work directory a relative --outdir points nowhere
+    def samples_dir = file("${params.outdir}/samples").toAbsolutePath()
     // CLI `--family_workspaces false` reaches here as the STRING "false",
     // which is truthy in Groovy — compare the textual value, not truthiness
     def fam_arg = params.family_workspaces.toString().toLowerCase() in ["false", "0", "no"] \
@@ -42,8 +44,8 @@ process SVENGERS_REPORT {
     mkdir -p rundir/cohort
     # published per-sample evidence stores (linked from --calls_dir on a
     # re-filter): sex-chromosome section, wave QC, depth-based row bounds
-    if [ -d "${params.outdir}/samples" ]; then
-        ln -s "${params.outdir}/samples" rundir/samples
+    if [ -d "${samples_dir}" ]; then
+        ln -s "${samples_dir}" rundir/samples
     fi
     ln -s \$(readlink -f ${cohort_vcf}) rundir/cohort/cohort.vcf.gz
     ln -s \$(readlink -f ${cohort_index}) rundir/cohort/cohort.vcf.gz.tbi

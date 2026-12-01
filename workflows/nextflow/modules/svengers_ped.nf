@@ -18,13 +18,16 @@ process SVENGERS_PED {
     // ClinGen dosage map: a de novo at a dosage-sensitive locus may recur across families
     def clingen_arg = (params.clingen_genes ? "--clingen-genes '${params.clingen_genes}' " : "") \
         + (params.clingen_regions ? "--clingen-regions '${params.clingen_regions}'" : "")
+    // the task runs in its work directory: a relative --outdir would point
+    // nowhere and leave every de novo unchecked against the members' own calls
+    def samples_dir = file("${params.outdir}/samples").toAbsolutePath()
     """
     ${params.svengers_bin} ped-annotate ${cohort_vcf} ${clingen_arg} \\
         --jobs ${task.cpus} \\
         --pedigree '${params.pedigree}' \\
         --out-report mendel_report.tsv \\
         --out-summary mendel_summary.tsv \\
-        --calls-dir '${params.outdir}/samples'
+        --calls-dir '${samples_dir}'
     ${params.svengers_bin} bench trios ${cohort_vcf} \\
         --jobs ${task.cpus} \\
         --pedigree '${params.pedigree}' \\

@@ -147,7 +147,7 @@ def test_pre_2_model_loads_without_a_vedette_module(monkeypatch):
 def test_both_console_scripts_declared():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert project["name"] == "svengers"
-    assert project["scripts"] == {"svengers": "svengers.cli:app", "vedette": "svengers.cli:app"}
+    assert project["scripts"] == {"svengers": "svengers.cli:run", "vedette": "svengers.cli:run"}
 
 
 def test_nextflow_accepts_old_param_names_and_call_names():

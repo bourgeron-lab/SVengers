@@ -1116,5 +1116,25 @@ def train(
     typer.echo(f"models -> {out}")
 
 
+# exit status of a run whose worker process died: 128 + SIGKILL, what an
+# out-of-memory kill of the whole task gives, so a scheduler retry rule keyed
+# on resource exit codes also retries it with more memory
+EXIT_WORKER_KILLED = 137
+
+
+def run() -> None:
+    """Console entry point: ``app`` with a worker killed (in practice by the
+    memory limit) reported as exit status 137 instead of a Python error (1)."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    try:
+        app()
+    except BrokenProcessPool as e:
+        logging.getLogger("svengers").error(
+            "a worker process died (%s): most likely killed for exceeding the memory limit", e
+        )
+        sys.exit(EXIT_WORKER_KILLED)
+
+
 if __name__ == "__main__":
-    app()
+    run()

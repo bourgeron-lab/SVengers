@@ -83,7 +83,8 @@ def write_baf_group(contig_group: zarr.Group, pos: np.ndarray, vaf: np.ndarray,
 class EvidenceStoreWriter:
     def __init__(self, path: str | Path, sample: str, reference_id: str, bin_size: int):
         self.path = Path(path)
-        self.root = zarr.open_group(str(self.path), mode="w")
+        # zarr format 3, as production writes it (zarr >= 3 still reads older v2 stores)
+        self.root = zarr.open_group(str(self.path), mode="w", zarr_format=3)
         self.root.attrs.update(
             schema_version=SCHEMA_VERSION,
             sample=sample,

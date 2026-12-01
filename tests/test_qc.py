@@ -282,11 +282,11 @@ def test_drop_karyotype_denovo():
 def test_family_events_page(tmp_path):
     from svengers.report import _write_events_page
 
-    members = ["C000EZH", "C000EZI", "C000EZJ"]
+    members = ["FATHER1", "MOTHER1", "PROBAND1"]
     ev = {
         "contig": "chr1", "pos": 1000, "end": 2000, "svtype": "DEL", "size": 1000,
         "filter": "PASS", "rescue": "", "genes": "GENE1", "impact": "3 — exonique, NDD-candidat",
-        "inherit": "de novo", "carriers": ["C000EZJ"], "sqmax": "12.3", "cfrac": "0.333",
+        "inherit": "de novo", "carriers": ["PROBAND1"], "sqmax": "12.3", "cfrac": "0.333",
         "refcf": "0.004", "lcr": "0.00", "segdup": "1.00", "own": "PASS", "support": "fort",
         "gt": [("0/0", 99, "2"), ("0/0", 99, "2"), ("0/1", 45, "1")],
     }

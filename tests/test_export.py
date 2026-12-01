@@ -2,6 +2,7 @@ import csv
 import json
 
 import numpy as np
+import pytest
 
 from svengers.export import SCHEMA_VERSION, impact_fields, read_family_meta
 from svengers.report import _FamilySpill, _write_all_family_events
@@ -130,7 +131,8 @@ def test_family_export_rows(tmp_path):
     assert (s2["OWN_kid"], s2["SRC_kid"], s2["PRECISE_kid"]) == ("filtered", "DEPTH", "0")
 
     # #6: long Parquet, one line per row x member, typed, versions in the metadata
-    import pyarrow.parquet as pq
+    # (pyarrow is optional at run time: the export skips the Parquet file without it)
+    pq = pytest.importorskip("pyarrow.parquet")
 
     assert meta["parquet"] == "F1.svengers.parquet"
     t = pq.read_table(fam / "F1.svengers.parquet")

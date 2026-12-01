@@ -98,7 +98,7 @@ def build_pon(
         if s.bin_size != bin_size or s.meta.get("reference_id", "") != reference_id:
             raise ValueError(f"{s.path}: bin size / reference mismatch with the first store")
 
-    root = zarr.open_group(str(out_path), mode="w")
+    root = zarr.open_group(str(out_path), mode="w", zarr_format=3)
     root.attrs.update(
         schema_version=PON_SCHEMA,
         bin_size=bin_size,
