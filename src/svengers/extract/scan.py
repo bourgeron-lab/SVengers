@@ -43,7 +43,26 @@ _QCFAIL = 0x200
 _DUP = 0x400
 _SUPPLEMENTARY = 0x800
 
+_PROPER_PAIR = 0x2
+
 _SKIP_ALWAYS = _UNMAPPED | _SECONDARY | _QCFAIL | _DUP
+
+# CRAM decoding: only the fields the scan reads (htslib sam_fields): FLAG,
+# RNAME, POS, MAPQ, CIGAR, RNEXT, PNEXT, TLEN, SEQ (clip sequences, query
+# length) and QUAL (clip base quality). Read names and aux tags are never
+# decoded, nor MD/NM regenerated from the reference. Ignored on BAM.
+_REQUIRED_FIELDS = (
+    0x002 | 0x004 | 0x008 | 0x010 | 0x020 | 0x040 | 0x080 | 0x100 | 0x200 | 0x400
+)
+_CRAM_OPTIONS = [b"decode_md=0", f"required_fields={_REQUIRED_FIELDS:#x}".encode()]
+
+
+def _open_reads(path: str, fasta: str) -> pysam.AlignmentFile:
+    """mode "r" auto-detects BAM vs CRAM; reference_filename and the CRAM
+    decoding options are ignored for BAM."""
+    return pysam.AlignmentFile(
+        path, "r", reference_filename=fasta, format_options=_CRAM_OPTIONS
+    )
 
 
 @dataclass
@@ -65,14 +84,13 @@ def fit_insert_model(
     sizes: list[int] = []
     read_lengths: list[int] = []
     target = config.insert_fit_pairs
-    # mode "r" auto-detects BAM vs CRAM; reference_filename is ignored for BAM
-    with pysam.AlignmentFile(cram, "r", reference_filename=fasta) as af:
+    with _open_reads(cram, fasta) as af:
         for contig in contigs:
             for rec in af.fetch(contig):
                 flag = rec.flag
                 if flag & (_SKIP_ALWAYS | _SUPPLEMENTARY):
                     continue
-                if not (flag & _PAIRED) or not rec.is_proper_pair:
+                if not (flag & _PAIRED) or not (flag & _PROPER_PAIR):
                     continue
                 tlen = rec.template_length
                 if 0 < tlen < 100_000:
@@ -109,14 +127,21 @@ def scan_contig(
     contig_length: int,
     insert: InsertModel,
     config: ExtractConfig,
+    count_depth: bool = True,
 ) -> ContigEvidence:
+    """One contig's evidence. ``count_depth=False`` (depth from a bedgraph):
+    the read-start depth is not counted and ``depth`` comes back empty."""
     bin_size = config.bin_size
     n_bins = -(-contig_length // bin_size)
-    depth = np.zeros(n_bins, dtype=np.float32)
+    # read starts per bin, counted in buffers (an int per read, binned once
+    # per million): the same counts as one float32 += 1 per read
+    depth_n = np.zeros(n_bins if count_depth else 0, dtype=np.int64)
+    buf_start: list[int] = []
 
     max_insert = insert.discordant_threshold(config.insert_z_discordant)
     min_mapq_ev = config.min_mapq_evidence
-    min_mapq_depth = config.min_mapq_depth
+    # a read below this MAPQ is not counted in the depth
+    min_mapq_depth = config.min_mapq_depth if count_depth else 1 << 30
     min_clip = config.min_clip_len
     min_clip_q = config.min_clip_baseq
     max_span = config.max_discordant_insert
@@ -154,76 +179,92 @@ def scan_contig(
             buf_mid.clear()
             buf_tlen.clear()
 
+    def _flush_depth_buffer() -> None:
+        if buf_start:
+            depth_n[:] += np.bincount(
+                np.asarray(buf_start, np.int64) // bin_size, minlength=n_bins
+            )
+            buf_start.clear()
+
+    # flag tests below: what is left after the always-skipped flags
+    paired_mate_mapped = _PAIRED | _MATE_UNMAPPED
+    proper = _PAIRED | _PROPER_PAIR
+
     n_reads = 0
-    with pysam.AlignmentFile(cram, "r", reference_filename=fasta) as af:
+    with _open_reads(cram, fasta) as af:
         tid = af.get_tid(contig)
         for rec in af.fetch(contig):
             flag = rec.flag
             if flag & _SKIP_ALWAYS:
                 continue
-            mapq = rec.mapping_quality
-            is_supp = bool(flag & _SUPPLEMENTARY)
-            pos = rec.reference_start
             n_reads += 1
+            if flag & _SUPPLEMENTARY:
+                continue  # counted, no depth/clip/insert/pair evidence
+            mapq = rec.mapping_quality
+            pos = rec.reference_start
 
             # ---- depth (primary only)
-            if not is_supp and mapq >= min_mapq_depth:
-                depth[pos // bin_size] += 1.0
+            if mapq >= min_mapq_depth:
+                buf_start.append(pos)
+                if len(buf_start) >= 1_000_000:
+                    _flush_depth_buffer()
 
             if mapq < min_mapq_ev:
                 continue
 
-            # ---- split reads: soft clips on primary alignments
-            if not is_supp:
+            # ---- split reads: soft clips on primary alignments. The CIGAR
+            # string is cheaper than its tuples: most reads have neither a
+            # soft clip nor a deletion, and give nothing here
+            cs = rec.cigarstring
+            if cs and ("S" in cs or "D" in cs):
                 cigar = rec.cigartuples
-                if cigar:
-                    op0, len0 = cigar[0]
-                    if op0 == 4 and len0 >= min_clip:  # leading soft clip
-                        if _mean_clip_qual(rec.query_qualities, 0, len0) >= min_clip_q:
-                            sr_pos.append(pos)
-                            sr_side.append(SR_LEFT_CLIP)
-                            sr_mapq.append(mapq)
-                            sr_cliplen.append(min(len0, 65535))
-                            seq = rec.query_sequence
-                            sr_seq.append(seq[:len0].encode() if seq else b"")
-                    # large CIGAR deletions (op 2 = D): walk ref-consuming ops.
-                    # Nearby D ops within one read are summed — aligners often
-                    # fragment one VNTR-contraction deletion into several gaps.
-                    if len(cigar) > 2:
-                        ref_cursor = pos
-                        run_start, run_len, run_end = -1, 0, -1
-                        for op, oplen in cigar:
-                            if op == 2:  # D
-                                if run_start >= 0 and ref_cursor - run_end <= merge_gap:
-                                    run_len += oplen
-                                else:
-                                    if run_len >= min_cigar:
-                                        cig_pos.append(run_start)
-                                        cig_len.append(run_len)
-                                    run_start, run_len = ref_cursor, oplen
-                                ref_cursor += oplen
-                                run_end = ref_cursor
-                            elif op in (0, 3, 7, 8):  # M, N, =, X consume reference
-                                ref_cursor += oplen
-                        if run_len >= min_cigar:
-                            cig_pos.append(run_start)
-                            cig_len.append(run_len)
-                    opn, lenn = cigar[-1]
-                    if opn == 4 and lenn >= min_clip:  # trailing soft clip
-                        qlen = rec.query_length
-                        if (
-                            _mean_clip_qual(rec.query_qualities, qlen - lenn, qlen)
-                            >= min_clip_q
-                        ):
-                            sr_pos.append(rec.reference_end)
-                            sr_side.append(SR_RIGHT_CLIP)
-                            sr_mapq.append(mapq)
-                            sr_cliplen.append(min(lenn, 65535))
-                            seq = rec.query_sequence
-                            sr_seq.append(seq[qlen - lenn :].encode() if seq else b"")
+                op0, len0 = cigar[0]
+                if op0 == 4 and len0 >= min_clip:  # leading soft clip
+                    if _mean_clip_qual(rec.query_qualities, 0, len0) >= min_clip_q:
+                        sr_pos.append(pos)
+                        sr_side.append(SR_LEFT_CLIP)
+                        sr_mapq.append(mapq)
+                        sr_cliplen.append(min(len0, 65535))
+                        seq = rec.query_sequence
+                        sr_seq.append(seq[:len0].encode() if seq else b"")
+                # large CIGAR deletions (op 2 = D): walk ref-consuming ops.
+                # Nearby D ops within one read are summed — aligners often
+                # fragment one VNTR-contraction deletion into several gaps.
+                if len(cigar) > 2:
+                    ref_cursor = pos
+                    run_start, run_len, run_end = -1, 0, -1
+                    for op, oplen in cigar:
+                        if op == 2:  # D
+                            if run_start >= 0 and ref_cursor - run_end <= merge_gap:
+                                run_len += oplen
+                            else:
+                                if run_len >= min_cigar:
+                                    cig_pos.append(run_start)
+                                    cig_len.append(run_len)
+                                run_start, run_len = ref_cursor, oplen
+                            ref_cursor += oplen
+                            run_end = ref_cursor
+                        elif op in (0, 3, 7, 8):  # M, N, =, X consume reference
+                            ref_cursor += oplen
+                    if run_len >= min_cigar:
+                        cig_pos.append(run_start)
+                        cig_len.append(run_len)
+                opn, lenn = cigar[-1]
+                if opn == 4 and lenn >= min_clip:  # trailing soft clip
+                    qlen = rec.query_length
+                    if (
+                        _mean_clip_qual(rec.query_qualities, qlen - lenn, qlen)
+                        >= min_clip_q
+                    ):
+                        sr_pos.append(rec.reference_end)
+                        sr_side.append(SR_RIGHT_CLIP)
+                        sr_mapq.append(mapq)
+                        sr_cliplen.append(min(lenn, 65535))
+                        seq = rec.query_sequence
+                        sr_seq.append(seq[qlen - lenn :].encode() if seq else b"")
 
             # ---- local insert-size track (proper pairs, leftmost read)
-            if not is_supp and flag & _PAIRED and rec.is_proper_pair:
+            if (flag & proper) == proper:
                 tlen = rec.template_length
                 if 0 < tlen < 100_000:
                     buf_mid.append(pos + tlen // 2)
@@ -232,7 +273,7 @@ def scan_contig(
                         _flush_insert_buffer()
 
             # ---- discordant pairs (record once, from the leftmost read)
-            if is_supp or not (flag & _PAIRED) or flag & _MATE_UNMAPPED:
+            if (flag & paired_mate_mapped) != _PAIRED:
                 continue
             mate_tid = rec.next_reference_id
             mate_pos = rec.next_reference_start
@@ -265,9 +306,11 @@ def scan_contig(
             pe_orient.append(orient)
             pe_mapq.append(mapq)
 
+    _flush_depth_buffer()
+    _flush_insert_buffer()
     return ContigEvidence(
         contig=contig,
-        depth=depth,
+        depth=depth_n.astype(np.float32),
         pe={
             "pos1": np.asarray(pe_pos1, np.uint32),
             "pos2": np.asarray(pe_pos2, np.uint32),
@@ -286,14 +329,14 @@ def scan_contig(
             "pos": np.asarray(cig_pos, np.uint32),
             "svlen": np.asarray(cig_len, np.uint32),
         },
-        ins=(_flush_insert_buffer() or {"sum": ins_sum.astype(np.float32), "n": ins_n}),
+        ins={"sum": ins_sum.astype(np.float32), "n": ins_n},
         n_reads=n_reads,
     )
 
 
 def _scan_worker(args) -> ContigEvidence:
-    cram, fasta, contig, length, insert, config = args
-    return scan_contig(cram, fasta, contig, length, insert, config)
+    cram, fasta, contig, length, insert, config, count_depth = args
+    return scan_contig(cram, fasta, contig, length, insert, config, count_depth)
 
 
 def scan_cram(
@@ -302,13 +345,16 @@ def scan_cram(
     contigs: dict[str, int],
     config: ExtractConfig,
     threads: int = 8,
+    count_depth: bool = True,
 ) -> tuple[InsertModel, dict[str, ContigEvidence]]:
-    """Fit the insert model, then scan all contigs (in parallel)."""
+    """Fit the insert model, then scan all contigs (in parallel).
+    ``count_depth=False``: no read-start depth (the depth comes from a bedgraph)."""
     fit_contigs = [c for c in contigs if c not in ("chrY", "chrM")][:4]
     insert = fit_insert_model(cram, fasta, fit_contigs, config)
 
     jobs = [
-        (cram, fasta, contig, length, insert, config) for contig, length in contigs.items()
+        (cram, fasta, contig, length, insert, config, count_depth)
+        for contig, length in contigs.items()
     ]
     results: dict[str, ContigEvidence] = {}
     if threads <= 1 or len(jobs) == 1:

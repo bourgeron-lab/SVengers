@@ -198,9 +198,10 @@ def run_call(
     if cram:
         from .extract.scan import scan_cram
 
+        # with a depth bedgraph the read-start depth would be discarded
         insert, scan_results = scan_cram(
             cram, fasta, {n: by_name[n].length for n in call_names},
-            config.extract, threads=threads,
+            config.extract, threads=threads, count_depth=not depth_bedgraph,
         )
     elif evidence_store:
         insert, scan_results = evidence_from_store(
