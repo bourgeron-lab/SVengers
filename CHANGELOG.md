@@ -5,6 +5,18 @@
 Development branch of the improvement plan; method changes land here and are listed by
 milestone.
 
+- **Portable filter models** (M1): `models/v15` and `models/v12b` now ship
+  `model_{del,dup}.npz` + `.json` (tree node arrays, baseline, isotonic thresholds), read
+  with numpy alone, no pickle and no scikit-learn; scores are bit for bit those of the
+  scikit-learn 1.7 pickles (SQ unchanged). `FilterModel.load` prefers them and falls back
+  to the pickles with a deprecation warning. `manifest.json` gains the sha256 of every
+  model file (checked at loading, before any unpickling), the library versions of training
+  and export, and the format. `svengers model export <model_dir> <out_dir>` converts a
+  pickled model directory and refuses to write unless the portable models reproduce the
+  pickles exactly on 20,000 probe rows; `svengers model verify` re-checks a directory;
+  `svengers train` writes both formats. `svengers filter` no longer imports scikit-learn.
+  The pickles stay next to the new files for now. Tests: `tests/test_model_portable.py`.
+  Format and verification: [docs/MODEL.md](docs/MODEL.md#model-files).
 - **Reproducible environment**: `containers/environment.linux-64.lock`, an explicit lock
   (140 packages with URLs and md5) generated from `environment.yml` by `containers/lock.sh`.
   The Docker and Apptainer images and CI's conda job install from it; svengers is added with

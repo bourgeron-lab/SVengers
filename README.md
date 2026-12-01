@@ -1018,9 +1018,14 @@ on it and passed 10 to 18 thousand calls on genomes with strong coverage waves i
 about 5 thousand. `models/v1` to `v6` and `v5n` are kept for history; `docs/ROADMAP.md`
 records why later models were not retained.
 
-A model directory holds `model_del.joblib`, `model_dup.joblib` and `manifest.json`
-(version, feature list and schema hash, neutral features, training provenance, out-of-fold
-metrics and an SQ → kept / FDR / recall table).
+A model directory holds `model_del.npz` / `model_del.json` and `model_dup.npz` /
+`model_dup.json` (the portable model: numpy arrays read without pickle or scikit-learn),
+the same models as scikit-learn pickles (`model_*.joblib`, deprecated, read only when the
+portable files are absent) and `manifest.json` (version, feature list and schema hash,
+neutral features, training provenance, out-of-fold metrics, an SQ → kept / FDR / recall
+table, the sha256 of every model file, checked at loading, and the library versions).
+`svengers model export` converts a pickled model directory; see
+[docs/MODEL.md](docs/MODEL.md#model-files).
 
 ### CNN tensors (`svengers tensors`, groundwork for a second opinion)
 

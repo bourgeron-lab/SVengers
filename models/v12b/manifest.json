@@ -142,5 +142,35 @@
   },
   "neutral_features": {
     "wave_score": -1.0
+  },
+  "model_format": {
+    "name": "svengers-hgb-isotonic",
+    "version": 1
+  },
+  "libraries": {
+    "training": {
+      "scikit-learn": "1.7.2"
+    },
+    "export": {
+      "python": "3.14.2",
+      "svengers": "2.8.0",
+      "numpy": "2.5.5",
+      "scipy": "1.18.1",
+      "scikit-learn": "1.7.2",
+      "joblib": "1.6.0"
+    }
+  },
+  "export_check": {
+    "probe_rows": 20000,
+    "seed": 0,
+    "max_abs_diff": 0.0
+  },
+  "files": {
+    "model_del.joblib": "0da93d70d59389419894461982df31e739f63f1b6e7df0ef0ed19ce01aeea26c",
+    "model_del.json": "ca7666c8bccedb2870e308e262f94e78039da8389a1e8ce582e38e6adb09f28b",
+    "model_del.npz": "ef4f9073ee9fd623d444e32c4dc600d2548bcf9ca5961fb2e59319fecee19d4c",
+    "model_dup.joblib": "004d1f6672e121e3a3fedeb8ac888f300b268b7fe43bcc26898674c39fb3dfc7",
+    "model_dup.json": "6f3b9a1a1dcb8130055bc8bb9e775aa479418f8d8d1293b456cb2b8e5c5b71e8",
+    "model_dup.npz": "f060614569624077ce1cefc1e7f2934350070ebff1749faf443729d1a478e145"
   }
 }

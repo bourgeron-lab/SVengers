@@ -137,7 +137,7 @@ def test_pre_2_model_loads_without_a_vedette_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "vedette", None)  # import vedette -> ModuleNotFoundError
     with pytest.raises(ModuleNotFoundError):
         import vedette.filter.model  # noqa: F401
-    model = FilterModel.load(ROOT / "models" / "v12b")
+    model = FilterModel.load(ROOT / "models" / "v12b", use_pickle=True)
     assert type(model.model_del).__module__ == "svengers.filter.model"
     assert type(model.model_dup).__module__ == "svengers.filter.model"
     # the aliases do not outlive the load

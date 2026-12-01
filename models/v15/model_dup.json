@@ -1,0 +1,29 @@
+{
+  "arrays": "model_dup.npz",
+  "calibration": {
+    "final_clip": [
+      0.0,
+      1.0
+    ],
+    "increasing": true,
+    "method": "isotonic",
+    "out_of_bounds": "clip",
+    "y_max": 1.0,
+    "y_min": 0.0
+  },
+  "format": "svengers-hgb-isotonic",
+  "format_version": 1,
+  "link": "logit",
+  "missing_values": "NaN goes to the node's missing_go_to_left side",
+  "n_features": 30,
+  "n_nodes": 24400,
+  "n_trees": 400,
+  "reproduces": "sklearn HistGradientBoostingClassifier.predict_proba + IsotonicRegression.predict (scikit-learn 1.7)",
+  "source": {
+    "file": "model_dup.joblib",
+    "scikit-learn": "1.7.2",
+    "sha256": "26cace3376afe6d647eaca0d69531bd42894e30d36f566daaea6c43668fe1892"
+  },
+  "split_rule": "left if value <= threshold",
+  "svtype": "DUP"
+}

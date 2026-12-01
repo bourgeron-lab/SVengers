@@ -163,6 +163,78 @@ genome (carrier genotypes, dataset_paper): DEL 1-10 kb 510 -> 532, DEL < 1 kb
 duplications curated by eye in IGV: DEL 518 -> 519 / 562, DUP 306 / 410 and de
 novo DEL 48 / 48 unchanged.
 
+## Model files
+
+Since 3.0 a model directory is read without pickle and without scikit-learn:
+
+```
+models/v15/
+  manifest.json      features, schema hash, metrics, files (sha256), libraries
+  model_del.npz      DEL model arrays (numpy, uncompressed, read with allow_pickle=False)
+  model_del.json     DEL format metadata
+  model_dup.npz      DUP model arrays
+  model_dup.json     DUP format metadata
+  model_del.joblib   scikit-learn 1.7 pickles, deprecated (read only when the
+  model_dup.joblib   portable files are absent; to be removed)
+```
+
+**Format** (`svengers-hgb-isotonic`, version 1, `src/svengers/filter/portable.py`). Each
+`.npz` holds the trees of the `HistGradientBoostingClassifier`, node by node, trees
+concatenated: `node_feature`, `node_threshold`, `node_left` / `node_right` (indices within
+the tree), `node_is_leaf`, `node_value`, `node_missing_go_to_left`, and `tree_offset` (first
+node of each tree); `baseline`, the classifier's initial raw score; `iso_x` / `iso_y`, the
+isotonic regression's `X_thresholds_` / `y_thresholds_`, and `iso_bounds` (`X_min_`,
+`X_max_`). The `.json` gives the format and version, the numbers of features, trees and
+nodes, the link (`logit`), the calibration settings (`out_of_bounds = "clip"`, final clip
+to [0, 1]) and the pickle the arrays came from (name, sha256, scikit-learn version). Bin
+thresholds are not stored: scikit-learn only uses them on binned training data.
+Categorical splits and multiclass models are outside the format; the exporter refuses them
+(the training recipe uses neither).
+
+**Evaluation** reproduces `CalibratedModel.predict_proba` (scikit-learn 1.7.2, scipy
+1.18) bit for bit on float64 features, with numpy alone:
+
+1. trees on raw features, as `predict_proba` does (`_predictor.pyx`): at a split, a
+   missing value (NaN) goes to the node's `missing_go_to_left` side, any other value goes
+   left when `value <= threshold` (+inf included: v15's DEL model splits `flank_asym` at
+   +inf);
+2. raw score: `0 + baseline`, then each tree's leaf value added in tree order, in float64;
+3. probability `1 / (1 + exp(-raw))`, as `scipy.special.expit` computes it, with the C
+   library's `exp` (`math.exp`; `np.exp` can take SIMD code paths that round differently);
+4. calibration: clip to `[X_min_, X_max_]`, `np.interp` on the isotonic thresholds (what
+   scipy's `interp1d(kind="linear")` runs on float64 data), clip to [0, 1].
+
+Scoring is ~6 times slower than scikit-learn's multithreaded C (about 1.5 s per 50,000
+calls and model), small next to the rest of `svengers filter`.
+
+**Integrity.** `manifest.json` records the sha256 of every model file (`files`), the
+library versions of training and export (`libraries`), the format (`model_format`) and the
+export check (`export_check`). `FilterModel.load` checks the sha256 of each file it reads
+and stops on a mismatch; a portable model without hashes is refused. A manifest without
+`files` (models trained before 3.0, `models/v1` to `v6`, `v5n`) still loads its pickles,
+with a warning that nothing was checked. Pickles are hash-checked before unpickling and
+loading them warns that they are deprecated.
+
+**Conversion.** `svengers model export <model_dir> <out_dir>` (`out_dir` may be
+`model_dir`; `--drop-pickles` leaves the pickles out) needs scikit-learn 1.7 to read the
+pickles. It writes the portable files only if they give the pickles' classifier and
+calibrated probabilities bit for bit on 20,000 probe rows (`portable.probe_rows`, seed 0:
+NaN, every split threshold and the next float above it, values between and beyond the
+thresholds, +-inf), reads the written files back and checks them again. The same pickle
+always gives the same bytes (fixed zip timestamps), hence the same sha256. `svengers
+train` writes the portable files (checked on the training rows and probe rows), the pickles
+and the hashes.
+
+**Verification.** `svengers model verify <model_dir>` checks every listed file's sha256
+and, when the pickles are present and scikit-learn is installed, compares the two on the
+probe rows. `tests/test_model_portable.py` compares v15 and v12b with their pickles on 400
+committed synthetic rows (`tests/data/model_rows.tsv`): decision function, classifier
+probability, calibrated probability and SQ, with `np.array_equal` (maximum absolute
+difference 0); it also re-exports v15 and checks the sha256 of the committed files, and
+runs `svengers filter` scoring with scikit-learn and joblib made unimportable. The exports
+of v15 and v12b were also compared with the pickles on 50,000 probe rows each (as were
+v1, v5n and v6): identical.
+
 ## Reproducing
 
 The training recipe is `svengers train` on labeled feature TSVs

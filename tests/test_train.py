@@ -64,7 +64,14 @@ def test_train_and_score_roundtrip(tmp_path):
     saved = json.loads((out / "manifest.json").read_text())
     assert saved["schema_hash"] == schema_hash()
 
+    # portable files (what scoring reads) + pickles, every file hashed
+    assert sorted(saved["files"]) == [
+        "model_del.joblib", "model_del.json", "model_del.npz",
+        "model_dup.joblib", "model_dup.json", "model_dup.npz",
+    ]
+    assert saved["libraries"]["training"]["scikit-learn"].startswith("1.7")
     model = FilterModel.load(out)
+    assert model.format == "portable"
     good_del = {name: 0.0 for name in FEATURES}
     good_del.update(dhffc=0.5, sr=10.0, pe=8.0, size_log10=4.0, baf_dev=-1.0)
     bad_del = dict(good_del, dhffc=1.0, sr=0.0, pe=0.0)
