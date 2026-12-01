@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (3.0.0, `dev/3.0`)
+
+Development branch of the improvement plan; method changes land here and are listed by
+milestone.
+
+- **Reproducible environment**: `containers/environment.linux-64.lock`, an explicit lock
+  (140 packages with URLs and md5) generated from `environment.yml` by `containers/lock.sh`.
+  The Docker and Apptainer images and CI's conda job install from it; svengers is added with
+  `pip install --no-deps`; the base image is pinned by digest.
+- CI on `dev/**` branches, uv-locked tests on Python 3.11 and 3.13; golden-output test on a
+  simulated trio (`tests/test_golden.py`); `svengers.report` split into modules (pure move);
+  one-command benchmark (`workflows/benchmark/`).
+
 ## Unreleased (2.8.1)
 
 Fixes outside the method: calls, genotypes and filters are unchanged.

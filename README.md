@@ -77,6 +77,11 @@ micromamba run -n svengers pip install -e .            # or -e ".[bigwig,dev]"
 micromamba run -n svengers svengers --help
 ```
 
+On linux-64, `containers/environment.linux-64.lock` pins the exact packages the container
+and CI use (`micromamba create -n svengers -f containers/environment.linux-64.lock`, then
+`pip install --no-deps -e .`); `containers/lock.sh` regenerates it after a change to
+`environment.yml`.
+
 A dedicated environment is recommended: the CLI and the Nextflow wrapper call the
 `svengers` executable of that environment (`params.svengers_bin`).
 

@@ -4,20 +4,24 @@
 # The image carries the filter model (/opt/svengers/models/v15) and the generic
 # GRCh38 config (/opt/svengers/configs/grch38.toml); the reference files are mounted
 # from the directory built by workflows/build_grch38_resources.sh (docs/RESOURCES.md).
-FROM mambaorg/micromamba:1.5.8
+# base image pinned by digest (tag 1.5.8), so a rebuild gets the same micromamba
+FROM mambaorg/micromamba:1.5.8@sha256:475730daef12ff9c0733e70092aeeefdf4c373a584c952dac3f7bdb739601990
 LABEL org.opencontainers.image.source="https://github.com/bourgeron-lab/SVengers"
 LABEL org.opencontainers.image.description="SVengers: multi-evidence germline CNV caller (DEL/DUP)"
 LABEL org.opencontainers.image.licenses="MIT"
 
-COPY --chown=$MAMBA_USER:$MAMBA_USER containers/environment.yml /tmp/environment.yml
-RUN micromamba install -y -n base -f /tmp/environment.yml && \
+# exact packages from the explicit lock (containers/environment.linux-64.lock, generated from
+# environment.yml by containers/lock.sh): the same versions and checksums on every build
+COPY --chown=$MAMBA_USER:$MAMBA_USER containers/environment.linux-64.lock /tmp/environment.lock
+RUN micromamba install -y -n base -f /tmp/environment.lock && \
     micromamba clean -a -y
 
 COPY --chown=$MAMBA_USER:$MAMBA_USER pyproject.toml README.md LICENSE /opt/svengers/
 COPY --chown=$MAMBA_USER:$MAMBA_USER src /opt/svengers/src
 COPY --chown=$MAMBA_USER:$MAMBA_USER models/v15 /opt/svengers/models/v15
 COPY --chown=$MAMBA_USER:$MAMBA_USER configs/grch38.toml /opt/svengers/configs/grch38.toml
-RUN micromamba run -n base pip install --no-cache-dir /opt/svengers
+# --no-deps: every dependency comes from the lock, pip adds only svengers itself
+RUN micromamba run -n base pip install --no-cache-dir --no-deps /opt/svengers
 
 ENTRYPOINT ["micromamba", "run", "-n", "base", "svengers"]
 CMD ["--help"]

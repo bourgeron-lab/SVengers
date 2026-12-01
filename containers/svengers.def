@@ -1,5 +1,5 @@
 Bootstrap: docker
-From: mambaorg/micromamba:1.5.8
+From: mambaorg/micromamba:1.5.8@sha256:475730daef12ff9c0733e70092aeeefdf4c373a584c952dac3f7bdb739601990
 
 # Apptainer definition for SVengers.
 # Build FROM THE REPOSITORY ROOT:
@@ -12,12 +12,12 @@ From: mambaorg/micromamba:1.5.8
     src /opt/svengers/src
     models/v15 /opt/svengers/models/v15
     configs/grch38.toml /opt/svengers/configs/grch38.toml
-    containers/environment.yml /opt/environment.yml
+    containers/environment.linux-64.lock /opt/environment.lock
 
 %post
-    micromamba install -y -n base -f /opt/environment.yml
+    micromamba install -y -n base -f /opt/environment.lock
     micromamba clean -a -y
-    micromamba run -n base pip install --no-cache-dir /opt/svengers
+    micromamba run -n base pip install --no-cache-dir --no-deps /opt/svengers
 
 %environment
     export MAMBA_ROOT_PREFIX=/opt/conda
