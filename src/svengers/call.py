@@ -358,7 +358,8 @@ def run_call(
                 )
             else:
                 ratio[name], mask[name] = pon.normalize(
-                    name, ratio[name], mask[name], sex=sex, level=level
+                    name, ratio[name], mask[name], sex=sex, level=level,
+                    robust=config.segment.pon_svd_robust,
                 )
             corr_gc[name] = corr[name]
             corr[name] = (ratio[name] * mean_depth).astype(np.float32)

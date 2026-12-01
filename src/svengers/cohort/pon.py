@@ -1,8 +1,14 @@
 """Panel of normals: per-bin depth profile and artifact-locus catalogue.
 
-`build_pon` streams the corrected copy-ratio tracks of many evidence stores
+`build_pon` streams the GC-corrected copy-ratio tracks of many evidence stores
 (block by block, aligned on the Zarr chunking, so memory stays flat at any
 cohort size) into a per-bin median + MAD profile — sex-stratified on chrX/Y.
+The depth read is the one before any panel: ``depth_gc`` when the store has
+it (a call with a PoN), else ``depth_corr`` of a store called without one; a
+store normalised by a panel and without ``depth_gc`` is refused (its
+depth_corr is already divided by a panel). The founders' heterozygous-site
+density per bin (from their BAF arrays) is stored alongside: the expected
+density a loss-of-heterozygosity term needs.
 
 At call time the PoN divides out residual systematic bias the GC model cannot
 see (mappability, reference artifacts, batch-wide oddities) and masks bins
@@ -42,11 +48,20 @@ from ..vcfout import span, spec_coords
 
 logger = logging.getLogger(__name__)
 
-PON_SCHEMA = "0.2"
-SUPPORTED_PON_SCHEMAS = {"0.1", "0.2"}
+PON_SCHEMA = "0.3"
+SUPPORTED_PON_SCHEMAS = {"0.1", "0.2", "0.3"}
 # 0.2 adds, per bin and sex stratum, the centre and spread of the founders at
 # the bin's modal copy number (centre_*, spread_*, modal_frac_*): carriers of a
 # polymorphic CNV no longer shift the centre nor inflate the spread
+# 0.3: built from the stores' depth_gc (GC-corrected, before any PoN) when they
+# have it; PoN-normalised stores without it are refused. Adds het_density_<label>
+# (founders' heterozygous sites per kb, mean over the founders with BAF) and, with
+# SVD components, svd_mean (the panel mean the components were centred on). Root
+# attributes input_schemas, depth_inputs, baf_sources (one per store, in the
+# order of samples), depth_input (depth_gc, depth_corr or mixed), het_vaf.
+# The depth profiles are computed as in 0.2: from stores called without a PoN,
+# the same arrays.
+HET_VAF = (0.15, 0.85)  # heterozygous site: VAF strictly inside (the HMM's BAF channel)
 MODE_WINDOW = 0.25   # a founder is in the reference group within +-25 % of its centre
 MIN_ANCHOR_FRAC = 0.2  # founders near the expected ratio needed to anchor the group there
 CONSISTENT_WINDOW = 0.3  # distance to the nearest integer copy number, in states
@@ -59,11 +74,46 @@ _BLOCK = 262_144  # bins per streaming block (= depth chunk size)
 # ------------------------------------------------------------------------------- build
 
 
-def _ratio_block(store: EvidenceStore, contig: str, b0: int, b1: int) -> np.ndarray:
-    _raw, corr, _mask = store.depth(
-        contig, b0 * store.bin_size, b1 * store.bin_size
-    )
-    return corr / float(store.meta["mean_depth"])
+def depth_input(store: EvidenceStore) -> str:
+    """The store array a panel is built from: ``depth_gc`` (the GC-corrected depth a
+    call with a PoN keeps before normalising), else ``depth_corr`` when the store was
+    called without a PoN. A store normalised by a PoN and without depth_gc (called
+    before svengers 3.0) is refused: its depth_corr is ratio / panel centre x mean
+    depth, and a panel built from it would be divided by a panel twice."""
+    depth_contigs = [c for c in store.contigs if "depth_corr" in store.root[c]]
+    if depth_contigs and all("depth_gc" in store.root[c] for c in depth_contigs):
+        return "depth_gc"
+    if store.meta.get("pon"):
+        raise ValueError(
+            f"{store.path}: depth normalised by the panel of normals {store.meta['pon']} "
+            "and no depth_gc (GC-corrected depth before the panel) in the store: re-call "
+            "this genome without --pon, or with svengers >= 3.0, to build a panel from it"
+        )
+    if "pon" not in store.meta:   # schema < 0.5: the PoN was not recorded
+        logger.warning("%s: schema %s store, no record of a panel of normals: its "
+                       "depth_corr is taken as GC-corrected only (it must have been "
+                       "called without --pon)", store.path, store.meta.get("schema_version"))
+    return "depth_corr"
+
+
+def _ratio_block(store: EvidenceStore, contig: str, b0: int, b1: int,
+                 source: str = "depth_corr") -> np.ndarray:
+    depth = store.root[contig][source][b0:b1]
+    return depth / float(store.meta["mean_depth"])
+
+
+def _has_baf(store: EvidenceStore) -> bool:
+    return any("baf" in store.root[c] for c in store.contigs)
+
+
+def het_counts(store: EvidenceStore, contig: str, n_bins: int) -> np.ndarray:
+    """Heterozygous sites (VAF inside ``HET_VAF``) per bin of one contig."""
+    b = store.baf(contig, 0, 1 << 40)
+    pos = np.asarray(b["pos"], dtype=np.int64)
+    vaf = np.asarray(b["vaf"], dtype=np.float64)
+    het = (vaf > HET_VAF[0]) & (vaf < HET_VAF[1])
+    bins = np.minimum(pos[het] // store.bin_size, n_bins - 1)
+    return np.bincount(bins, minlength=n_bins)[:n_bins]
 
 
 def _sex_of_store(store: EvidenceStore) -> str | None:
@@ -85,9 +135,13 @@ def build_pon(
     """Build the PoN; ``denoise_k > 0`` adds SVD components (SavvyCNV/XHMM style).
 
     The SVD captures the top-k axes of residual systematic variation of
-    log2(sample ratio / panel median) across the panel; at call time the
-    sample's projection onto those axes is subtracted. Real CNVs are sparse
-    and project weakly onto a small k — keep k modest (5-20). Autosomes only.
+    log2(sample ratio / panel median) across the panel (centred on the panel
+    mean, each founder's masked and zero-depth bins set to the median); at call
+    time the sample's projection onto those axes is subtracted. Real CNVs are
+    sparse and project weakly onto a small k — keep k modest (5-20). Autosomes only.
+
+    Every store is checked before anything is written: same bin size and
+    reference, and a depth from before any panel (``depth_input``).
     """
     stores = [EvidenceStore(p) for p in store_paths]
     if not stores:
@@ -97,6 +151,9 @@ def build_pon(
     for s in stores:
         if s.bin_size != bin_size or s.meta.get("reference_id", "") != reference_id:
             raise ValueError(f"{s.path}: bin size / reference mismatch with the first store")
+    source = {s.path: depth_input(s) for s in stores}
+    used = sorted(set(source.values()))
+    with_baf = {s.path for s in stores if _has_baf(s)}
 
     root = zarr.open_group(str(out_path), mode="w", zarr_format=3)
     root.attrs.update(
@@ -105,8 +162,17 @@ def build_pon(
         reference_id=reference_id,
         n_samples=len(stores),
         samples=[s.sample for s in stores],
+        input_schemas=[str(s.meta.get("schema_version")) for s in stores],
+        depth_inputs=[source[s.path] for s in stores],
+        depth_input=used[0] if len(used) == 1 else "mixed",
+        baf_sources=[s.meta.get("baf_source") if s.path in with_baf else None
+                     for s in stores],
+        het_vaf=list(HET_VAF),
         created=time.strftime("%Y-%m-%dT%H:%M:%S"),
     )
+    if len(with_baf) < len(stores):
+        logger.warning("PoN: %d of %d stores have no BAF, left out of the heterozygous-site "
+                       "density", len(stores) - len(with_baf), len(stores))
 
     contigs = sorted(set.intersection(*(set(s.contigs) for s in stores)))
     by_sex = {"male": [s for s in stores if _sex_of_store(s) == "male"]}
@@ -129,7 +195,7 @@ def build_pon(
             b1 = min(b0 + _BLOCK, n_bins)
             stack = np.empty((len(subset), b1 - b0), dtype=np.float32)
             for k, s in enumerate(subset):
-                stack[k] = _ratio_block(s, contig, b0, b1)
+                stack[k] = _ratio_block(s, contig, b0, b1, source[s.path])
             med = np.median(stack, axis=0)
             out["median"][b0:b1] = med
             out["mad"][b0:b1] = np.median(np.abs(stack - med[None, :]), axis=0) * 1.4826
@@ -169,9 +235,17 @@ def build_pon(
             for key in ("median", "mad", "centre", "spread", "modal_frac", "consistent_frac", "refminor"):
                 _create_array(g, f"{key}_{label}", prof[key], _BLOCK)
             g.attrs[f"n_{label}"] = len(subset)
+            het_subset = [s for s in subset if s.path in with_baf]
+            if het_subset:
+                total = np.zeros(n_bins, dtype=np.float64)
+                for s in het_subset:
+                    total += het_counts(s, contig, n_bins)
+                density = total / len(het_subset) / (bin_size / 1000.0)
+                _create_array(g, f"het_density_{label}", density.astype(np.float32), _BLOCK)
+            g.attrs[f"n_het_{label}"] = len(het_subset)
 
         if denoise_k and not is_sex_contig and median is not None and k >= 1:
-            _build_svd(g, svd_subset, contig, median, k)
+            _build_svd(g, svd_subset, contig, median, k, source)
         logger.info("PoN %s done (%d bins)", contig, n_bins)
     return Path(out_path)
 
@@ -243,9 +317,13 @@ def _build_svd(
     contig: str,
     median: np.ndarray,
     k: int,
+    source: dict | None = None,
     min_median: float = 0.25,
 ) -> None:
-    """Top-k right singular vectors of the panel's log-ratio matrix (one contig)."""
+    """Top-k right singular vectors of the panel's log-ratio matrix (one contig),
+    centred on the panel mean (kept as ``svd_mean``: a sample is centred on it
+    before projecting). A founder's masked or zero-depth bins enter at the panel
+    median (log-ratio 0) instead of log2(1e-3) = -10."""
     from sklearn.utils.extmath import randomized_svd
 
     usable = np.flatnonzero(np.isfinite(median) & (median >= min_median))
@@ -255,19 +333,66 @@ def _build_svd(
     med_u = median[usable]
     matrix = np.empty((len(subset), len(usable)), dtype=np.float32)
     for i, s in enumerate(subset):
-        _raw, corr, _mask = s.depth(contig)
-        ratio = corr / float(s.meta["mean_depth"])
-        matrix[i] = np.log2(np.maximum(ratio[usable], 1e-3) / med_u)
-    matrix -= matrix.mean(axis=0, keepdims=True)
+        g_s = s.root[contig]
+        depth = g_s[(source or {}).get(s.path, "depth_corr")][:]
+        r = (depth / float(s.meta["mean_depth"]))[usable]
+        bad = g_s["mask"][:][usable] | ~(r > 0) | ~np.isfinite(r)
+        row = np.log2(np.maximum(r, 1e-3) / med_u)
+        row[bad] = 0.0
+        matrix[i] = row
+    mean = matrix.mean(axis=0)
+    matrix -= mean[None, :]
     _u, sing, vt = randomized_svd(matrix, n_components=k, random_state=17)
     _create_array(g, "svd_bins", usable.astype(np.uint32), _BLOCK)
     _create_array(g, "svd_components", vt.astype(np.float32), _BLOCK)
+    _create_array(g, "svd_mean", mean.astype(np.float32), _BLOCK)
     explained = (sing**2) / max((matrix**2).sum(), 1e-9)
     g.attrs["svd_explained"] = [round(float(v), 5) for v in explained]
     logger.info(
         "PoN SVD %s: k=%d on %d bins, explained %s",
         contig, k, len(usable), g.attrs["svd_explained"],
     )
+
+
+def fit_svd_coefficients(
+    x: np.ndarray,
+    fit: np.ndarray,
+    components: np.ndarray,
+    mean: np.ndarray | None = None,
+    robust: bool = False,
+    huber_k: float = 1.345,
+    max_iter: int = 30,
+) -> np.ndarray:
+    """Coefficients of a sample's log-ratio vector ``x`` (over the SVD bins) on the
+    panel's ``components`` (k, n): least squares of ``x - mean`` on the bins in
+    ``fit`` only (the sample's unmasked, non-zero bins), Huber IRLS with ``robust``.
+
+    The components are orthonormal over all the bins, not over the fitted subset,
+    hence a least-squares solve rather than a dot product. Without ``mean`` (a PoN
+    before schema 0.3) the vector is taken as centred already (log-ratios to the
+    panel median, mean ~0). Fewer than 10 fitted bins per component: no fit (zeros)."""
+    k = components.shape[0]
+    y = x.astype(np.float64) - (0.0 if mean is None else mean.astype(np.float64))
+    a = components[:, fit].T.astype(np.float64)
+    yf = y[fit]
+    if len(yf) < 10 * k:
+        return np.zeros(k)
+    coeffs = np.linalg.lstsq(a, yf, rcond=None)[0]
+    if not robust:
+        return coeffs
+    for _ in range(max_iter):
+        r = yf - a @ coeffs
+        scale = 1.4826 * float(np.median(np.abs(r - np.median(r))))
+        if scale <= 0:
+            break
+        u = np.abs(r) / (huber_k * scale)
+        sw = np.sqrt(np.where(u <= 1.0, 1.0, 1.0 / np.maximum(u, 1e-12)))
+        new = np.linalg.lstsq(a * sw[:, None], yf * sw, rcond=None)[0]
+        done = np.allclose(new, coeffs, rtol=0, atol=1e-6)
+        coeffs = new
+        if done:
+            break
+    return coeffs
 
 
 # ------------------------------------------------------------------------------- apply
@@ -296,6 +421,17 @@ class PanelOfNormals:
                         g[f"modal_frac_{label}"][:], g[f"consistent_frac_{label}"][:], rm)
             except KeyError:
                 continue
+        return None
+
+    def het_density(self, contig: str, sex: str = "all") -> np.ndarray | None:
+        """Founders' heterozygous sites per kb per bin (schema >= 0.3), or None."""
+        try:
+            g = self.root[contig]
+        except KeyError:
+            return None
+        for label in (sex, "all", "female", "male"):
+            if f"het_density_{label}" in g:
+                return g[f"het_density_{label}"][:]
         return None
 
     def normalize_variance(
@@ -375,6 +511,7 @@ class PanelOfNormals:
         max_cv: float = 0.30,
         denoise: bool = True,
         level: float = 1.0,
+        robust: bool = False,
     ) -> tuple[np.ndarray, np.ndarray]:
         """(normalized ratio, extended mask).
 
@@ -386,7 +523,10 @@ class PanelOfNormals:
         or systematically aberrant (median < min_median x level) are masked
         as depth-uninformative. When the panel carries SVD components (and
         ``denoise``), the sample's projection onto the panel's
-        residual-variation axes is also removed.
+        residual-variation axes is also removed: coefficients fitted on the
+        sample's log-ratio centred on the panel mean, over its bins neither
+        masked (input mask or panel) nor at zero depth (``fit_svd_coefficients``;
+        Huber IRLS with ``robust``), the correction applied to every SVD bin.
         """
         if level <= 0:  # chrY of a female: no baseline, not called
             return ratio, mask
@@ -407,10 +547,13 @@ class PanelOfNormals:
                 components = g["svd_components"][:]  # (k, n_usable)
             except KeyError:
                 return out, mask | bad
-            x = np.log2(np.maximum(out[bins], 1e-3)).astype(np.float32)
-            coeffs = components @ x
-            correction = components.T @ coeffs
-            out[bins] = out[bins] / np.exp2(correction)
+            mean = g["svd_mean"][:] if "svd_mean" in g else None
+            vals = out[bins]
+            fit = ~(mask[bins] | bad[bins]) & (vals > 0) & np.isfinite(vals)
+            x = np.log2(np.maximum(vals, 1e-3))
+            coeffs = fit_svd_coefficients(x, fit, components, mean, robust=robust)
+            correction = components.T.astype(np.float64) @ coeffs
+            out[bins] = (vals / np.exp2(correction)).astype(out.dtype)
             logger.debug(
                 "PoN SVD %s: removed projection (|coeffs| %s)",
                 contig, np.round(np.abs(coeffs), 2),
