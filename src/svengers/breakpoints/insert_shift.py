@@ -19,6 +19,7 @@ filter decides their fate from ins_z / ins_pairs features.
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left
 
 import numpy as np
 
@@ -96,16 +97,34 @@ def detect_insert_shift_dels(
 def dedupe_against(
     calls: list[CNVCall], existing: list[CNVCall], min_overlap: float = 0.3
 ) -> list[CNVCall]:
-    """Drop insert-shift candidates already covered by junction/depth calls."""
+    """Drop insert-shift candidates already covered by junction/depth calls.
+
+    The existing deletions are binned by contig and size class and sorted by
+    start: a candidate only meets those that can overlap it (a size class
+    bounds how far left of the candidate an overlapping call can start)."""
+    groups: dict[tuple[str, int], tuple[list[int], list[CNVCall]]] = {}
+    for e in sorted(existing, key=lambda e: e.start):
+        size = e.end - e.start
+        if e.svtype != "DEL" or size <= 0:   # no positive overlap possible
+            continue
+        starts, es = groups.setdefault((e.contig, int(size).bit_length()), ([], []))
+        starts.append(e.start)
+        es.append(e)
     kept = []
     for c in calls:
         redundant = False
-        for e in existing:
-            if e.svtype != "DEL" or e.contig != c.contig:
+        for (contig, bits), (starts, es) in groups.items():
+            if contig != c.contig:
                 continue
-            inter = min(c.end, e.end) - max(c.start, e.start)
-            if inter > 0 and inter >= min_overlap * min(c.size, e.size):
-                redundant = True
+            # overlap: e.start < c.end and e.end > c.start, e.end <= e.start + 2**bits - 1
+            lo = bisect_left(starts, c.start - (1 << bits))
+            hi = bisect_left(starts, c.end)
+            for e in es[lo:hi]:
+                inter = min(c.end, e.end) - max(c.start, e.start)
+                if inter > 0 and inter >= min_overlap * min(c.size, e.size):
+                    redundant = True
+                    break
+            if redundant:
                 break
         if not redundant:
             kept.append(c)

@@ -48,3 +48,36 @@ def test_dedupe_against_existing_del():
     unrelated = CNVCall("chr1", 200_000, 200_400, "DEL", "BOTH")
     assert dedupe_against([ins], [junction_call]) == []
     assert dedupe_against([ins], [unrelated]) == [ins]
+
+
+def _dedupe_loop(calls, existing, min_overlap=0.3):
+    """The scan over every existing call dedupe_against replaced: its reference."""
+    kept = []
+    for c in calls:
+        if not any(
+            e.svtype == "DEL" and e.contig == c.contig
+            and (inter := min(c.end, e.end) - max(c.start, e.start)) > 0
+            and inter >= min_overlap * min(c.size, e.size)
+            for e in existing
+        ):
+            kept.append(c)
+    return kept
+
+
+def test_dedupe_against_matches_the_loop():
+    rng = np.random.default_rng(4)
+    for _ in range(30):
+        existing = []
+        for _ in range(int(rng.integers(0, 300))):
+            s = int(rng.integers(0, 200_000))
+            size = int(rng.choice([rng.integers(-5, 60), rng.integers(50, 5000),
+                                   rng.integers(5000, 150_000)]))
+            existing.append(CNVCall(str(rng.choice(["chr1", "chr2"])), s, s + size,
+                                    str(rng.choice(["DEL", "DUP"])), "BOTH"))
+        calls = []
+        for _ in range(300):
+            s = int(rng.integers(0, 200_000))
+            calls.append(CNVCall(str(rng.choice(["chr1", "chr2"])), s,
+                                 s + int(rng.integers(-10, 800)), "DEL", "INSERT"))
+        got = dedupe_against(calls, existing)
+        assert [id(c) for c in got] == [id(c) for c in _dedupe_loop(calls, existing)]
