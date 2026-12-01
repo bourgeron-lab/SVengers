@@ -170,9 +170,10 @@ def build_pon(
         het_vaf=list(HET_VAF),
         created=time.strftime("%Y-%m-%dT%H:%M:%S"),
     )
-    if len(with_baf) < len(stores):
+    n_no_baf = sum(s.path not in with_baf for s in stores)
+    if n_no_baf:
         logger.warning("PoN: %d of %d stores have no BAF, left out of the heterozygous-site "
-                       "density", len(stores) - len(with_baf), len(stores))
+                       "density", n_no_baf, len(stores))
 
     contigs = sorted(set.intersection(*(set(s.contigs) for s in stores)))
     by_sex = {"male": [s for s in stores if _sex_of_store(s) == "male"]}
