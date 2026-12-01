@@ -90,13 +90,19 @@ def read_vaf_vcf(
     )
 
 
+def _version(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in v.split("."))
+
+
 def backfill_baf(store_path, vcf_path: str, min_dp: int = 10,
                  force: bool = False) -> tuple[int, int, bool]:
     """(sites, heterozygous sites, written): rewrite the BAF of an existing
     evidence store from a single-sample SNV VCF (``read_vaf_vcf``, PASS,
     depth >= ``min_dp``), without the CRAM. The previous arrays are
     kept as ``<contig>/baf_track/`` (once: a second backfill does not
-    overwrite them); the store moves to schema 0.6 with ``baf_source``.
+    overwrite them); the store gets ``baf_source``, and its schema version
+    moves up to 0.7 at most: the backfill writes none of the 0.8 content
+    (a 0.8 store stays 0.8).
 
     Only the store changes: the BAF features of the sample's calls (BAFN,
     BAFDEV) were computed at calling time and stay as they are."""
@@ -106,7 +112,7 @@ def backfill_baf(store_path, vcf_path: str, min_dp: int = 10,
 
     import zarr
 
-    from .store import SCHEMA_VERSION, EvidenceStore, write_baf_group
+    from .store import EvidenceStore, write_baf_group
 
     store_path = Path(store_path)
     store = EvidenceStore(store_path)
@@ -131,6 +137,9 @@ def backfill_baf(store_path, vcf_path: str, min_dp: int = 10,
         if len(pos):
             write_baf_group(root[contig], pos, vaf, dp)
         n_het += int(((vaf > 0.1) & (vaf < 0.9)).sum())
-    root.attrs.update(schema_version=SCHEMA_VERSION, baf_source=source,
+    version = store.meta["schema_version"]
+    if _version(version) < (0, 7):
+        version = "0.7"   # what a backfill wrote before 0.8 (SCHEMA_VERSION then)
+    root.attrs.update(schema_version=version, baf_source=source,
                       baf_backfilled=time.strftime("%Y-%m-%dT%H:%M:%S"))
     return n_sites, n_het, True

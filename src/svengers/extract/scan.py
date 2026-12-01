@@ -76,8 +76,8 @@ _SKIP_ALWAYS = _UNMAPPED | _SECONDARY | _QCFAIL | _DUP
 # MD/NM regenerated from the reference. Aux tags (SAM_AUX, 0x800) only with
 # extract.aux_evidence: htslib decodes all of them or none, and on a bwa-mem2
 # + samblaster CRAM (AS XS MC MQ RG, XA/SA on some reads) they cost +20% of
-# the decoding and +10% of this scan, for the MQ of the discordant pairs
-# (0.3% of the reads) and the SA of the clipped ones (0.8%). Ignored on BAM.
+# the decoding and +12% of this scan, for the MQ of the discordant pairs
+# (0.3% of the reads) and the SA of the clipped ones (0.2%). Ignored on BAM.
 _REQUIRED_FIELDS = (
     0x002 | 0x004 | 0x008 | 0x010 | 0x020 | 0x040 | 0x080 | 0x100 | 0x200 | 0x400
 )
@@ -120,7 +120,8 @@ class ContigEvidence:
     # clip sequences, aligned with sr rows (PackedSeqs from the scan)
     sr_seq: list[bytes] | PackedSeqs = field(default_factory=list)
     cig: dict[str, np.ndarray] = field(default_factory=dict)  # large CIGAR deletions
-    # schema 0.8 groups; None = not collected (a re-call from an older store)
+    # schema 0.8 groups; None = not collected (a re-call from an older store;
+    # sa without extract.aux_evidence)
     oea: dict[str, np.ndarray] | None = None   # one-end-anchored reads
     cig_ins: dict[str, np.ndarray] | None = None   # large CIGAR insertions
     cig_ins_seq: PackedSeqs | None = None          # their inserted bases

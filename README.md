@@ -444,26 +444,59 @@ non-reference genotype instead, conditional on the event being real (`INFO/NONRE
 matched to GIAB v5.0q goes from 43 % to 65 % right (29 % to 66 % under 300 bp).
 
 **Evidence store.** Everything later stages need is written to `<S>.evidence.zarr`
-(schema 0.5; 0.1-0.4 are still read):
+(schema 0.8; 0.1-0.7 are still read):
 
 ```
 /                          attrs: schema_version, sample, reference_id, bin_size,
                                   mean_depth, depth_mad, coverage, ploidy{contig},
                                   karyotype, karyotype_note, aneuploidies{contig},
                                   insert_mu, insert_sigma, insert_n_pairs, depth_source,
-                                  wave_score, wave_by_contig, wave_score_pon, pon, ...
+                                  wave_score, wave_by_contig, wave_score_pon, pon,
+                                  read_length, complete, ...
 <contig>/depth_raw         float32[n_bins]   raw binned depth
 <contig>/depth_corr        float32[n_bins]   GC- (and PoN-) corrected depth
 <contig>/mask              bool[n_bins]      bins excluded from depth modelling
 <contig>/baf/{pos,vaf,dp}                    per-site B-allele fraction (attr baf_source)
 <contig>/baf_track/{pos,vaf,dp}              the BAF before `svengers baf` rewrote it
-<contig>/pe/{pos1,pos2,mate_tid,orient,mapq} discordant pairs
+<contig>/pe/{pos1,pos2,mate_tid,orient,mapq} discordant pairs (+ strand, mate_mapq)
 <contig>/sr/{pos,side,mapq,cliplen,seq_*}    soft clips and their sequences
-<contig>/cig/{pos,svlen}                     large CIGAR deletions
+<contig>/cig/{pos,svlen}                     large CIGAR deletions (+ end, net)
+<contig>/cig_ins/{pos,len,seq_*}             large CIGAR insertions and their bases
+<contig>/oea/{pos,strand,mapq}               one-end-anchored reads (mate unmapped)
+<contig>/sa/{pos,side,sa_tid,sa_pos,sa_strand,sa_mapq}  supplementary alignments
 <contig>/ins/{sum,n}                         binned insert-size track
 ```
 
 Size: 80-120 MB per 35× genome at 100 bp bins, about 1 TB for 10,000 genomes.
+
+Schema 0.8 records more of what the CRAM scan sees. Nothing reads it yet (calls, filters
+and genotypes are those of 0.7); every new array is optional, absent from older stores and
+from a re-call (`--evidence-store`) of one, which copies whatever its source has. Every
+table is sorted by its first position.
+
+| array | dtype | meaning |
+|---|---|---|
+| `pe/strand` | uint8 | bit 0: the read at `pos1` is reverse; bit 1: its mate is reverse. Tells the ++ from the -- pairs that `orient` 2 lumps together, and orients inter-contig pairs |
+| `pe/mate_mapq` | uint8 | the mate's MAPQ from the `MQ` tag, 255 when absent (`extract.aux_evidence` only) |
+| `cig/end` | uint32 | reference end of the merged deletion run (after its last D) |
+| `cig/net` | int32 | sum of D minus the I bases between the run's first and last D (`svlen` stays the sum of D) |
+| `cig_ins/{pos,len}` | uint32 | each CIGAR insertion ≥ `extract.min_cigar_ins` (20 bp): reference position of the next base, length |
+| `cig_ins/{seq_offset,seq_blob}` | uint64, uint8 | the inserted bases, packed as `sr/` packs the clips |
+| `oea/{pos,strand,mapq}` | uint32, uint8, uint8 | a mapped read whose mate is unmapped: start, 1 = reverse, MAPQ |
+| `sa/{pos,side}` | uint32, uint8 | a primary read with an `SA` tag and a soft clip ≥ `min_clip_len`, keyed by its longer clip (left on a tie) as in `sr/` (`extract.aux_evidence` only) |
+| `sa/{sa_tid,sa_pos,sa_strand,sa_mapq}` | int32, uint32, uint8, uint8 | the SA's first alignment: contig index (-1 unknown), 0-based position, 1 = '-', MAPQ |
+| attr `read_length` | float | median read length of the insert-size fit (`null` without a CRAM) |
+| attr `complete` | bool | `false` from the store's creation, `true` once `call` has written it and its VCF. Readers warn, never fail, on a store without it |
+
+The discordant pairs, one-end-anchored reads, clips, CIGAR events and SA rows all come
+from primary, non-duplicate, non-QC-fail reads with MAPQ ≥ `extract.min_mapq_evidence`.
+`pe/mate_mapq` and `sa/` need the CRAM aux tags, which htslib decodes all or none: on a
+30× bwa-mem2 + samblaster CRAM (AS, XS, MC, MQ, RG on every read, XA/SA on some) they
+cost 20 % more decoding and 10-15 % more scan time, for 0.3 % (discordant) and 0.2 %
+(SA-clipped) of the reads. They are off by default (`extract.aux_evidence = false`), left
+for a compiled scan that can decode those two tags alone. On that genome the 0.8 arrays
+add about 6 MB per genome (22 MB with `aux_evidence`), against 420 MB of existing
+junction arrays.
 
 ### 2. Filtering (`svengers filter`)
 
@@ -1413,7 +1446,7 @@ Main keys (defaults):
 | section | keys |
 |---|---|
 | `[reference]` | `fasta`, `exclude_bed`, `segdup_bed`, `lcr_bed`, `pop_cov_stdev_bw`, `call_contigs` (chr1-22, chrX, chrY) |
-| `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `insert_z_discordant` (4.0), `baf_min_dp` (8) |
+| `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `min_cigar_ins` (20), `aux_evidence` (false), `insert_z_discordant` (4.0), `baf_min_dp` (8) |
 | `[segment]` | `max_cn` (5), `transition` (1e-8), `min_bins` (3), `min_cn_posterior` (0.90), `max_masked_frac` (0.7), `baf_weight` (1.0), `pon_mode` (mask; GHFC: variance), `pon_spread_excess` (true), `bridge_max_gap_bins` (3) |
 | `[breakpoint]` | `min_pe` (3), `min_sr` (2), `min_cigar_support` (3), `dup_junction_requires_sr` (true), `insert_shift_z` (3.5), `min_size` (50), `junction_only_max_size` (10000), `max_junction_size` (20 Mb), `hidden_splits` (true), `resolve_window` (2000), `resolve_min_identity` (0.85), `resolve_max_alignments` (150000) |
 | `[genotype]` | `junction_overdispersion` (0.75), `baf_overdispersion` (50), `het_prior` (1e-4), `hom_prior` (1e-6) |

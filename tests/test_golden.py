@@ -62,9 +62,14 @@ def _svengers(*args, log: Path) -> None:
 
 
 @pytest.fixture(scope="session")
-def golden_run(tmp_path_factory) -> Path:
+def golden_fixture(tmp_path_factory) -> tuple[Path, dict]:
     base = tmp_path_factory.mktemp("golden")
-    fx = build_fixture(base / "fixture")
+    return base, build_fixture(base / "fixture")
+
+
+@pytest.fixture(scope="session")
+def golden_run(golden_fixture) -> Path:
+    base, fx = golden_fixture
     fasta, ped = fx["fasta"], fx["pedigree"]
     run = base / "run"
     logs = base / "logs"
@@ -247,3 +252,67 @@ def test_fixture_events_are_called(golden_run):
     assert ("chr1", 200_000) in calls["DAD"] and ("chr1", 200_000) in calls["SON"]
     assert ("chr1", 400_000) in calls["SON"] and ("chr1", 400_000) not in calls["DAD"] | calls["MUM"]
     assert all(("chr1", 600_000) in calls[s] for s in SAMPLES)
+
+
+def _junction_arrays(store: Path) -> dict[str, np.ndarray]:
+    """Every array of the junction groups of a store (all but depth, BAF, mask)."""
+    import zarr
+
+    g = zarr.open_group(str(store), mode="r")
+    out = {}
+    for contig, cg in g.groups():
+        for name, sub in cg.groups():
+            if name in ("baf", "baf_track"):
+                continue
+            for arr_name, arr in sub.arrays():
+                out[f"{contig}/{name}/{arr_name}"] = np.asarray(arr[:])
+    return out
+
+
+def test_recall_from_store_carries_the_evidence_over(golden_fixture, golden_run, tmp_path):
+    """`call --evidence-store`: from the son's store, the same calls and every
+    junction array copied, the schema 0.8 ones included; from the same store
+    taken back to schema 0.7 (no strand, oea, cig_ins, cig end/net,
+    read_length, complete), the same calls again, and no 0.8 array made up."""
+    import shutil
+
+    import zarr
+
+    base, fx = golden_fixture
+    son = fx["samples"]["SON"]
+    src = golden_run / "run" / "samples" / "SON" / "SON.evidence.zarr"
+    calls = _vcf_records(golden_run / "run" / "samples" / "SON" / "SON.svengers.vcf.gz")
+
+    def recall(store: Path, out: Path) -> Path:
+        _svengers("call", "--sample", "SON", "--out-dir", out, "--fasta", fx["fasta"],
+                  "--resources", base / "resources", "--depth-bedgraph", son["depth"],
+                  "--vaf-bedgraph", son["vaf"], "--evidence-store", store,
+                  log=tmp_path / f"{out.name}.log")
+        return out / "SON.evidence.zarr"
+
+    new = recall(src, tmp_path / "recall")
+    assert _vcf_records(tmp_path / "recall" / "SON.svengers.vcf.gz") == calls
+    want, got = _junction_arrays(src), _junction_arrays(new)
+    assert sorted(got) == sorted(want) and any("/oea/" in k for k in got)
+    for k in want:
+        assert got[k].dtype == want[k].dtype and np.array_equal(got[k], want[k]), k
+    meta = zarr.open_group(str(new), mode="r").attrs
+    assert meta["complete"] is True and meta["read_length"] == 150.0
+
+    old = tmp_path / "old.evidence.zarr"
+    shutil.copytree(src, old)
+    root = zarr.open_group(str(old), mode="r+")
+    for contig in ("chr1", "chr2", "chrX"):
+        for path in ("oea", "cig_ins", "pe/strand", "cig/end", "cig/net"):
+            if (old / contig / path).exists():
+                shutil.rmtree(old / contig / path)
+    del root.attrs["complete"], root.attrs["read_length"]
+    root.attrs["schema_version"] = "0.7"
+    new = recall(old, tmp_path / "recall07")
+    assert _vcf_records(tmp_path / "recall07" / "SON.svengers.vcf.gz") == calls
+    got = _junction_arrays(new)
+    assert not any(k.split("/")[1] in ("oea", "cig_ins") or k.endswith(("/strand", "/end", "/net"))
+                   for k in got)
+    assert sorted(got) == sorted(_junction_arrays(old))
+    meta = zarr.open_group(str(new), mode="r").attrs
+    assert meta["complete"] is True and meta["read_length"] is None

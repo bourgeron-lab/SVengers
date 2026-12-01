@@ -4,13 +4,34 @@ One Zarr group per sample holding everything downstream stages need, so that
 filtering and cohort re-genotyping NEVER re-read the CRAM:
 
     /                      attrs: schema, sample, reference_id, bin_size,
-                                  insert_mu, insert_sigma, mean_depth, ...
+                                  insert_mu, insert_sigma, mean_depth, ...,
+                                  read_length, complete (0.8)
     <contig>/depth_raw     float32[n_bins]   raw binned depth
     <contig>/depth_corr    float32[n_bins]   GC-corrected depth (same units)
     <contig>/mask          bool[n_bins]      bins excluded from depth modeling
     <contig>/baf/{pos,vaf,dp}                B-allele fraction at het-callable sites
     <contig>/pe/{pos1,pos2,mate_tid,orient,mapq}   discordant pairs, sorted by pos1
-    <contig>/sr/{pos,side,mapq,cliplen}            clipped reads, sorted by pos
+    <contig>/sr/{pos,side,mapq,cliplen,seq_offset,seq_blob}
+                                                   clipped reads, sorted by pos
+    <contig>/cig/{pos,svlen}                       merged CIGAR deletion runs
+    <contig>/ins/{sum,n}                           binned insert-size track
+
+Schema 0.8 adds, every one optional for readers (absent on older stores and
+on a re-call from one; the aux ones also without extract.aux_evidence):
+
+    <contig>/pe/strand     uint8   bit 0 the pos1 read is reverse, bit 1 its mate
+    <contig>/pe/mate_mapq  uint8   the MQ tag, 255 = absent                 (aux)
+    <contig>/cig/end       uint32  reference end of the run (after its last D)
+    <contig>/cig/net       int32   sum of D minus the I inside the run
+    <contig>/oea/{pos uint32, strand uint8, mapq uint8}
+                                   one-end-anchored reads (mate unmapped)
+    <contig>/cig_ins/{pos uint32, len uint32, seq_offset uint64, seq_blob uint8}
+                                   CIGAR insertions >= extract.min_cigar_ins
+    <contig>/sa/{pos uint32, side uint8, sa_tid int32, sa_pos uint32,
+                 sa_strand uint8, sa_mapq uint8}                            (aux)
+                                   first SA alignment of clipped primary reads
+
+Every table is sorted by its first position (stable: scan order on ties).
 
 PE orientation codes: 0 = DEL-like (+/- long insert), 1 = DUP-like everted (-/+),
 2 = INV-like (same strand), 3 = inter-contig. SR side: 0 = clip on the left of
@@ -32,7 +53,7 @@ import zarr
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "0.7"
+SCHEMA_VERSION = "0.8"
 # 0.2 adds optional sr clip sequences; 0.3 adds large CIGAR deletions (cig/);
 # 0.4 adds wave QC meta (wave_score, wave_by_contig — absent on older stores)
 # 0.5: wave_score is measured before the PoN; wave_score_pon (after it) and
@@ -42,7 +63,11 @@ SCHEMA_VERSION = "0.7"
 # 0.7: optional <contig>/pon_sd (per-bin relative population spread, PoN
 # variance mode), read by the genotypers, <contig>/pon_refminor (bins where
 # GRCh38 carries the minor allele, read against the reference); pon_mode attr
-SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7"}
+# 0.8: more scan evidence, all optional for readers: pe/strand, oea/,
+# cig_ins/, cig/end and cig/net; pe/mate_mapq and sa/ with
+# extract.aux_evidence; attrs read_length and complete (true once the call
+# finished)
+SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"}
 
 PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3
 # pe/strand bits (schema 0.8): the recorded read (pos1) is reverse / its mate is
