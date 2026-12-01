@@ -1,0 +1,14 @@
+# Build-only additions to the runtime environment (environment.yml): what compiling
+# svengers' Cython extension (src/svengers/extract/_cscan.pyx) needs on top of it.
+# Installed over the locked runtime environment with `micromamba install
+# --freeze-installed` (nothing of the lock changes, pysam above all: the extension is
+# compiled against the pysam it runs with) in the container builder stages and in CI's
+# conda job; never in the runtime image. Cython and setuptools as pinned in
+# pyproject.toml [build-system]; setuptools 84.2.1 is already in the runtime lock.
+name: svengers-build
+channels:
+  - conda-forge
+dependencies:
+  - c-compiler=2.0      # gcc 15 (the lock's libgcc is 16.2)
+  - cython=3.3.2
+  - setuptools=84.2.1

@@ -1,23 +1,51 @@
 Bootstrap: docker
 From: mambaorg/micromamba:1.5.8@sha256:475730daef12ff9c0733e70092aeeefdf4c373a584c952dac3f7bdb739601990
+Stage: build
 
 # Apptainer definition for SVengers.
 # Build FROM THE REPOSITORY ROOT:
 #   apptainer build --fakeroot containers/svengers.sif containers/svengers.def
+# Two stages, as in the Dockerfile: `build` compiles svengers' Cython extension into a
+# wheel against the pysam of the lock; the final image installs the lock and that
+# wheel, no compiler.
 
 %files
     pyproject.toml /opt/svengers/pyproject.toml
+    setup.py /opt/svengers/setup.py
+    MANIFEST.in /opt/svengers/MANIFEST.in
     README.md /opt/svengers/README.md
     LICENSE /opt/svengers/LICENSE
     src /opt/svengers/src
+    containers/environment.linux-64.lock /opt/environment.lock
+    containers/build-environment.yml /opt/build-environment.yml
+
+%post
+    # the runtime lock, then the build tools over it (--freeze-installed: the lock's
+    # packages stay as they are); --no-build-isolation compiles against the lock's pysam
+    micromamba install -y -n base -f /opt/environment.lock
+    micromamba install -y -n base --freeze-installed -f /opt/build-environment.yml
+    micromamba run -n base pip wheel --no-cache-dir --no-deps --no-build-isolation \
+        -w /opt/wheels /opt/svengers
+
+Bootstrap: docker
+From: mambaorg/micromamba:1.5.8@sha256:475730daef12ff9c0733e70092aeeefdf4c373a584c952dac3f7bdb739601990
+Stage: final
+
+%files
     models/v15 /opt/svengers/models/v15
     configs/grch38.toml /opt/svengers/configs/grch38.toml
     containers/environment.linux-64.lock /opt/environment.lock
 
+%files from build
+    /opt/wheels /opt/wheels
+
 %post
     micromamba install -y -n base -f /opt/environment.lock
     micromamba clean -a -y
-    micromamba run -n base pip install --no-cache-dir --no-deps /opt/svengers
+    micromamba run -n base pip install --no-cache-dir --no-deps /opt/wheels/svengers-*.whl
+    rm -rf /opt/wheels
+    # the compiled scan must load against the image's pysam
+    micromamba run -n base python -c "import svengers.extract.cscan"
 
 %environment
     export MAMBA_ROOT_PREFIX=/opt/conda
@@ -28,6 +56,7 @@ From: mambaorg/micromamba:1.5.8@sha256:475730daef12ff9c0733e70092aeeefdf4c373a58
 
 %test
     micromamba run -n base svengers --version
+    micromamba run -n base python -c "import svengers.extract.cscan"
 
 %labels
     Author Alexandre Mathieu (Institut Pasteur, GHFC)

@@ -29,19 +29,25 @@ jobs:
       - name: Environment from the lock (as in the container)
         shell: bash -el {0}
         run: micromamba create -y -n ci -f containers/environment.linux-64.lock
-      - name: Install svengers
+      - name: Build tools over the lock (as in the container builder stage)
+        shell: bash -el {0}
+        run: micromamba install -y -n ci --freeze-installed -f containers/build-environment.yml
+      - name: Install svengers (compiles the Cython extension against the lock's pysam)
         shell: bash -el {0}
         run: |
           # pyabpoa >1.5.2 ships a broken sdist and no cp312 wheels (fatal:
           # abpoa_simd_internal.h); pin the last wheeled release before truvari
           micromamba run -n ci pip install "pyabpoa==1.5.2"
-          micromamba run -n ci pip install -e .[dev] "truvari>=4.3"
+          micromamba run -n ci pip install --no-build-isolation -e .[dev] "truvari>=4.3"
+          micromamba run -n ci python -c "import svengers.extract.cscan as c; print('compiled scan, pysam', c.PYSAM_BUILD_VERSION)"
       - name: Run tests
         shell: bash -el {0}
         run: micromamba run -n ci pytest tests/ -q
 
   # the pip / uv install path, from pyproject.toml and uv.lock, on the Python
-  # versions the conda environment (3.12) does not cover
+  # versions the conda environment (3.12) does not cover; uv compiles the Cython
+  # extension with the runner's gcc, against the pysam of uv.lock
+  # (tool.uv.build-constraint-dependencies)
   tests-uv:
     runs-on: ubuntu-24.04
     strategy:
@@ -56,12 +62,44 @@ jobs:
       - name: Run tests
         run: uv run --locked --extra dev pytest tests/ -q
 
+  # the distributions: the wheel carries the compiled extension, the sdist its Cython
+  # source and no generated C; the wheel alone (with the locked dependencies) loads it
+  wheel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Check their contents
+        run: |
+          ls -l dist
+          unzip -l dist/*.whl | grep -E 'svengers/extract/_cscan\.cpython-[^ ]+\.so$'
+          tar tzf dist/*.tar.gz | grep -E 'src/svengers/extract/_cscan\.pyx$'
+          if tar tzf dist/*.tar.gz | grep -E '\.(c|so)$'; then
+            echo "generated C or a compiled module in the sdist" >&2; exit 1
+          fi
+      - name: Install the wheel in a fresh environment and load the extension
+        run: |
+          uv export --locked --no-hashes --no-emit-project -o /tmp/requirements.txt
+          uv venv /tmp/wheel-env
+          uv pip install --python /tmp/wheel-env/bin/python -r /tmp/requirements.txt dist/*.whl
+          cd /tmp
+          /tmp/wheel-env/bin/python -c "import svengers.extract.cscan as c; print('compiled scan, pysam', c.PYSAM_BUILD_VERSION)"
+          /tmp/wheel-env/bin/svengers --version
+
   container:
     runs-on: ubuntu-24.04
     needs: tests
     steps:
       - uses: actions/checkout@v7
-      - name: Build Docker image
+      - name: Build Docker image (the builder stage compiles the extension)
         run: docker build -f containers/Dockerfile -t svengers:ci .
       - name: Smoke test
-        run: docker run --rm svengers:ci --version
+        run: |
+          docker run --rm svengers:ci --version
+          # the compiled scan loads against the image's pysam
+          docker run --rm --entrypoint micromamba svengers:ci run -n base \
+            python -c "import svengers.extract.cscan as c; print('compiled scan, pysam', c.PYSAM_BUILD_VERSION)"
