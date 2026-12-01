@@ -1,12 +1,15 @@
 """`svengers genotype`: force-genotype cohort sites in one sample, evidence-store only.
 
 Reads the sites VCF from `svengers merge` and this sample's evidence store —
-never the CRAM — and emits one genotype row per site. Sample-parallel by
+never the CRAM — and emits one genotype row per site: a binary table
+(``<sample>.gt.npz``, one row per site in sites order, see gtable.py) or,
+for debugging, the text table (GENOTYPE_COLUMNS). Sample-parallel by
 construction: run one job per sample, then assemble with `svengers cohort-filter`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import gzip
 import logging
@@ -264,26 +267,46 @@ def read_own_sites(members: str | Path, sample: str) -> set[str]:
     return own
 
 
+def _tsv_format(out: str | Path) -> bool:
+    s = str(out)
+    return s.endswith((".tsv", ".tsv.gz", ".txt"))
+
+
 def run_genotype(
     sites_vcf: str | Path,
     store_path: str | Path,
-    out_tsv: str | Path,
+    out: str | Path,
     config: Config,
     members: str | Path | None = None,
+    fmt: str = "auto",
 ) -> int:
+    """Genotype every site of ``sites_vcf`` in one sample. ``fmt``: 'npz'
+    (the binary table of gtable.py, one row per site in sites order),
+    'tsv' (the text table, GENOTYPE_COLUMNS, for debugging) or 'auto' (text
+    when ``out`` ends in .tsv, binary otherwise)."""
+    from .gtable import SiteList, TableBuilder
+
+    if fmt == "auto":
+        fmt = "tsv" if _tsv_format(out) else "npz"
+    if fmt not in ("npz", "tsv"):
+        raise ValueError(f"unknown genotype table format {fmt!r} (npz or tsv)")
     store = EvidenceStore(store_path)
     gtr = StoreGenotyper(store, config, one_contig=True)
     own = read_own_sites(members, store.sample) if members else set()
+    sites_list = SiteList(sites_vcf, ids=False) if fmt == "npz" else None
+    table = TableBuilder(sites_list.n) if sites_list is not None else None
     n = 0
     with (
         pysam.VariantFile(str(sites_vcf)) as sites,
-        open(out_tsv, "w", newline="") as fh,
+        open(out, "w", newline="") if fmt == "tsv" else contextlib.nullcontext() as fh,
     ):
-        writer = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
-        writer.writeheader()
+        writer = None
+        if fh is not None:
+            writer = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
+            writer.writeheader()
         spec = spec_coords(sites.header)
         inv_gtr = None
-        for rec in sites:
+        for i, rec in enumerate(sites):
             if rec.info["SVTYPE"] == "INV":
                 if inv_gtr is None:
                     inv_gtr = InvGenotyper(store, config)
@@ -293,8 +316,14 @@ def run_genotype(
                 row = gtr.genotype_site(rec.id, rec.contig, *span(rec, spec), rec.info["SVTYPE"],
                                         own=rec.id in own)
             if row is not None:
-                writer.writerow(row)
+                if writer is not None:
+                    writer.writerow(row)
+                else:
+                    table.set_row(i, row)
                 n += 1
+    if table is not None:
+        table.save(out, store.sample, sites_list.digest,
+                   ploidy_x=gtr.ploidy.get("chrX", gtr.ploidy.get("X", -1)))
     logger.info("genotype: %s -> %d site genotypes (%d nominated by its own calls)",
                 store.sample, n, len(own))
     return n

@@ -264,17 +264,24 @@ def merge(
 def genotype(
     sites: Path = typer.Argument(..., help="Sites VCF from `svengers merge`"),
     store: Path = typer.Option(..., help="This sample's evidence store (.zarr)"),
-    out: Path = typer.Option(..., help="Output per-sample genotype table (TSV)"),
+    out: Path = typer.Option(
+        ..., help="Output per-sample genotype table: <sample>.gt.npz (binary, one row per site "
+        "in sites order) or, for debugging, a text table (*.tsv)"),
     config_file: Optional[Path] = typer.Option(None, "--config", help="TOML configuration"),
     members: Optional[Path] = typer.Option(
         None, help="sites.members.tsv.gz from `svengers merge`: at the sites this sample's own "
         "passing call nominated, a 0/0 forced by the prior becomes the best non-reference genotype",
     ),
+    table_format: str = typer.Option(
+        "auto", "--format",
+        help="npz (binary), tsv (text, GENOTYPE_COLUMNS) or auto (tsv when --out ends in .tsv)",
+    ),
 ) -> None:
     """Force-genotype cohort sites in ONE sample from its evidence store (no CRAM)."""
     from .cohort.genotyper import run_genotype
 
-    n = run_genotype(sites, store, out, load_config(config_file), members=members)
+    n = run_genotype(sites, store, out, load_config(config_file), members=members,
+                     fmt=table_format)
     typer.echo(f"{n} site genotypes -> {out}")
 
 
@@ -450,7 +457,8 @@ def site_map(
 def cohort_filter(
     sites: Path = typer.Argument(..., help="Sites VCF from `svengers merge`"),
     genotypes: list[Path] = typer.Option(
-        ..., "--genotypes", help="Per-sample genotype TSVs (repeatable, or one @filelist)"
+        ..., "--genotypes",
+        help="Per-sample genotype tables, .gt.npz or text (repeatable, or one @filelist)"
     ),
     out: Path = typer.Option(..., help="Output multi-sample cohort VCF (.vcf.gz)"),
     pedigree: Optional[Path] = typer.Option(

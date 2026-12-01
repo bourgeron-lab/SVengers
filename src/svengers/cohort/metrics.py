@@ -75,7 +75,6 @@ their carrier children had both parents 0/0 twice as often as the DEL's.
 
 from __future__ import annotations
 
-import csv
 import logging
 from pathlib import Path
 
@@ -116,41 +115,6 @@ def hwe_exact(het: int, hom_alt: int, hom_ref: int) -> float:
     obs = probs[het] if het <= rare else 0.0
     p = sum(pr for pr in probs if pr <= obs * 1.0000001) / total
     return min(p, 1.0)
-
-
-def _load_table_arrays(path: str | Path, site_idx: dict[str, int], n_sites: int):
-    """One sample's genotype table as compact numpy columns (site-indexed).
-
-    Dict-of-dict loading costs ~1-2 kB/row in Python objects — at 2676
-    samples x 80k sites that is >200 GB. Arrays cost 12 bytes/site.
-    """
-    import numpy as np
-
-    nalt = np.full(n_sites, -1, dtype=np.int8)   # -1 = no-call
-    gq = np.zeros(n_sites, dtype=np.int16)
-    cn = np.full(n_sites, -1, dtype=np.int8)
-    rd = np.full(n_sites, np.nan, dtype=np.float32)
-    pe = np.zeros(n_sites, dtype=np.uint16)
-    sr = np.zeros(n_sites, dtype=np.uint16)
-    rq = np.full(n_sites, -1, dtype=np.int8)   # -1: table without the column
-    sample = ""
-    with open(path, newline="") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            sample = row["sample"]
-            i = site_idx.get(row["site_id"])
-            if i is None or row["gt"] == "./.":
-                continue
-            nalt[i] = sum(int(a) for a in row["gt"].split("/"))
-            gq[i] = min(int(row["gq"]), 32767)
-            if row["cn"] not in ("", "-1"):
-                cn[i] = min(int(row["cn"]), 127)
-            if row["rd"]:
-                rd[i] = float(row["rd"])
-            pe[i] = min(int(row["pe"]), 65535)
-            sr[i] = min(int(row["sr"]), 65535)
-            if row.get("rq") not in (None, "", "-1"):
-                rq[i] = min(int(row["rq"]), 99)
-    return sample, {"nalt": nalt, "gq": gq, "cn": cn, "rd": rd, "pe": pe, "sr": sr, "rq": rq}
 
 
 class _KnownSites:
@@ -208,7 +172,9 @@ CHRY_MIN_SIZE = 1000   # one bin of the depth tracks (fast_bin_size)
 
 def hemizygous_x(tables: dict, samples: list[str], x_sites):
     """Per sample (in ``samples`` order): one chrX copy, from the median copy
-    number of its 0/0 genotypes on the chrX sites (``x_sites``: indices)."""
+    number of its 0/0 genotypes on the chrX sites (``x_sites``: indices).
+    ``tables[s]``: columns by name (memory-mapped GenotypeTable: only the
+    chrX rows are read)."""
     import numpy as np
 
     out = np.zeros(len(samples), dtype=bool)
@@ -220,10 +186,6 @@ def hemizygous_x(tables: dict, samples: list[str], x_sites):
         ref = cn[(t["nalt"][x_sites] == 0) & (cn >= 0)]
         out[k] = len(ref) >= 10 and float(np.median(ref)) < 1.5
     return out
-
-
-def _load_one(path: str | Path):
-    return _load_table_arrays(path, _SHARED["site_idx"], _SHARED["n_sites"])
 
 
 TRIO_DEFAULTS = {
@@ -367,15 +329,61 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
     return header
 
 
+_COUNT_KEYS = ("sites", "artifact", "ref_artifact", "high_carrier", "cn_discordant",
+               "common_ref", "chry_no_depth", "low_transmission", "denovo_excess", "pass")
+# genotype arrays per block and worker: ~13 bytes a sample and site with
+# the FORMAT buffers
+BLOCK_BYTES = 96_000_000
+
+
+def block_rows(n_samples: int, n_sites: int, jobs: int) -> int:
+    """Sites per block: ~BLOCK_BYTES of arrays, and at least 4 blocks per
+    worker for an even load."""
+    rows = max(64, min(50_000, BLOCK_BYTES // max(1, 13 * n_samples)))
+    if jobs > 1:
+        rows = min(rows, -(-n_sites // (4 * jobs)))
+    return max(1, rows)
+
+
+def _block_columns(tables: list, i0: int, i1: int) -> dict:
+    """Rows [i0, i1) of every sample's table as (sites x samples) arrays."""
+    import numpy as np
+
+    out = {}
+    for name in ("nalt", "gq", "cn", "rd", "pe", "sr", "rq"):
+        a = np.empty((i1 - i0, len(tables)), dtype=tables[0][name].dtype)
+        for k, t in enumerate(tables):
+            a[:, k] = t[name][i0:i1]
+        out[name] = a
+    return out
+
+
+def _site_records(sites, offset: int | None, i0: int, n: int):
+    """The ``n`` records of the sites VCF from record ``i0`` on, seeking to
+    its virtual offset when there is one."""
+    if offset is not None:
+        sites.seek(offset)
+        it = iter(sites)
+    else:
+        it = iter(sites)
+        for _ in range(i0):
+            next(it)
+    for _ in range(n):
+        yield next(it)
+
+
 def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     """Sites [i0, i1) of the sites VCF as cohort records, to ``part`` (BGZF
-    or plain text, no header); returns the FILTER counts."""
+    or plain text, no header); returns the FILTER counts.
+
+    The genotype rows of the block are read from the memory-mapped tables
+    (the parent holds no samples x sites array)."""
     import numpy as np
     from pysam.libcbgzf import BGZFile
 
     i0, i1, part = task
     sh = _SHARED
-    tables, samples, is_founder = sh["tables"], sh["samples"], sh["is_founder"]
+    samples, is_founder = sh["samples"], sh["is_founder"]
     male = sh["male"]
     artifact_af = sh["artifact_af"]
     artifact_gtr_discordance = sh["artifact_gtr_discordance"]
@@ -390,19 +398,19 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
         known_common_frac, trio,
     )
     known = _KnownSites(sh["known_sites"]) if sh["known_sites"] else None
+    counts = dict.fromkeys(_COUNT_KEYS, 0)
+    n_rec = i1 - i0
+    blk = _block_columns(sh["tables"], i0, i1)
+    b_nalt, b_cn, b_gq, b_rd, b_pe = blk["nalt"], blk["cn"], blk["gq"], blk["rd"], blk["pe"]
+    b_sr, b_rq = blk["sr"], blk["rq"]
     gt_of_nalt = {0: (0, 0), 1: (0, 1), 2: (1, 1)}
-    counts = {"sites": 0, "artifact": 0, "ref_artifact": 0, "high_carrier": 0, "cn_discordant": 0,
-              "common_ref": 0, "chry_no_depth": 0, "low_transmission": 0,
-              "denovo_excess": 0, "pass": 0}
     fo = BGZFile(part, "wb") if part.endswith(".gz") else open(part, "wb")
+    offsets = sh.get("offsets")
     with pysam.VariantFile(str(sh["sites_vcf"])) as sites, fo:
         spec = spec_coords(sites.header)
         has_junc_frac = "JUNC_FRAC" in sites.header.info   # sites merged before v2.2: absent
-        for i, rec in enumerate(sites):
-            if i < i0:
-                continue
-            if i >= i1:
-                break
+        offset = int(offsets[i0]) if offsets is not None and n_rec else None
+        for j, rec in enumerate(_site_records(sites, offset, i0, n_rec)):
             counts["sites"] += 1
             start, end = span(rec, spec)
             new = header.new_record(
@@ -412,15 +420,15 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             for k, v in rec.info.items():
                 new.info[k] = v
 
-            col_nalt = np.array([tables[s]["nalt"][i] for s in samples])
-            col_cn = np.array([tables[s]["cn"][i] for s in samples])
-            col_gq = np.array([tables[s]["gq"][i] for s in samples])
-            col_rd = np.array([tables[s]["rd"][i] for s in samples])
+            col_nalt = b_nalt[j]
+            col_cn = b_cn[j]
+            col_gq = b_gq[j]
+            col_rd = b_rd[j]
             called = col_nalt >= 0
             svtype = rec.info.get("SVTYPE", "")
             sex_contig = rec.contig in SEX_CONTIGS
             ploidy = np.where(male, 1, 2) if sex_contig else np.full(len(samples), 2)
-            col_pe = np.array([tables[s]["pe"][i] for s in samples])
+            col_pe = b_pe[j]
             weak = (col_nalt > 0) & weak_genotype(svtype, end - start, col_pe, col_rd, trio,
                                                   junc_frac=rec.info.get("JUNC_FRAC") if has_junc_frac else None)
             # FT on every sample of a record that has one (a string FORMAT left
@@ -428,22 +436,21 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             any_weak = bool(weak.any())
             for s_i, s in enumerate(samples):
                 fmt = new.samples[s]
-                t = tables[s]
                 if any_weak:
                     fmt["FT"] = "WeakSupport" if weak[s_i] else ("PASS" if called[s_i] else ".")
                 if not called[s_i]:
                     fmt["GT"] = (None, None)
                     continue
                 fmt["GT"] = gt_of_nalt[int(col_nalt[s_i])]
-                fmt["GQ"] = int(t["gq"][i])
-                if t["cn"][i] >= 0:
-                    fmt["CN"] = int(t["cn"][i])
-                if not np.isnan(t["rd"][i]):
-                    fmt["RD"] = float(t["rd"][i])
-                fmt["PE"] = int(t["pe"][i])
-                fmt["SR"] = int(t["sr"][i])
-                if t["rq"][i] >= 0:
-                    fmt["RQ"] = int(t["rq"][i])
+                fmt["GQ"] = int(col_gq[s_i])
+                if col_cn[s_i] >= 0:
+                    fmt["CN"] = int(col_cn[s_i])
+                if not np.isnan(col_rd[s_i]):
+                    fmt["RD"] = float(col_rd[s_i])
+                fmt["PE"] = int(b_pe[j, s_i])
+                fmt["SR"] = int(b_sr[j, s_i])
+                if b_rq[j, s_i] >= 0:
+                    fmt["RQ"] = int(b_rq[j, s_i])
 
             ns = int(called.sum())
             an = 2 * ns
@@ -575,6 +582,18 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     return counts
 
 
+def _convert_one(task: tuple[str, str]) -> str:
+    from .gtable import tsv_to_table
+
+    src, dst = task
+    return tsv_to_table(src, dst, _SHARED["site_idx"], _SHARED["n_sites"],
+                        _SHARED["sites_digest"])
+
+
+def _hemizygous_one(k: int) -> bool:
+    return bool(hemizygous_x({"s": _SHARED["tables"][k]}, ["s"], _SHARED["x_sites"])[0])
+
+
 def run_cohort_filter(
     sites_vcf: str | Path,
     genotype_tsvs: list[str | Path],
@@ -590,52 +609,75 @@ def run_cohort_filter(
     trio: dict | None = None,
     jobs: int = 1,
 ) -> dict[str, int]:
-    """``jobs`` > 1 loads the genotype tables and writes the records in
-    parallel (5 h on one core for 2670 samples): each worker writes a
-    contiguous block of sites, the blocks are joined in site order, so the
-    records are identical to the serial run. ``trio`` overrides
-    ``TRIO_DEFAULTS`` (LowTransmission / DeNovoExcess thresholds); the trio
-    flags need a ``pedigree``."""
+    """Assemble the per-sample genotype tables (``genotype_tsvs``: binary
+    ``.gt.npz`` tables, or text tables of earlier runs, converted to binary
+    in a temporary directory first) into the cohort VCF.
+
+    The tables are memory-mapped, never loaded: the sites are cut into
+    blocks of ``block_rows`` sites, each worker reads rows [i0, i1) of
+    every table and writes its block's records, and the blocks are joined
+    in site order, so the records are identical whatever ``jobs``. ``trio``
+    overrides ``TRIO_DEFAULTS`` (LowTransmission / DeNovoExcess
+    thresholds); the trio flags need a ``pedigree``."""
     import shutil
     import tempfile
 
     import numpy as np
 
     from ..parallel import concat_bgzf, concat_text, pmap
+    from .gtable import SiteList, is_binary, open_table
 
-    # site order defines the array index
-    site_ids: list[str] = []
-    x_sites: list[int] = []
-    with pysam.VariantFile(str(sites_vcf)) as sv:
-        for rec in sv:
-            if rec.contig in ("chrX", "X"):
-                x_sites.append(len(site_ids))
-            site_ids.append(rec.id)
-    site_idx = {sid: i for i, sid in enumerate(site_ids)}
-    n_sites = len(site_ids)
-
+    paths = [str(p) for p in genotype_tsvs]
+    text = [p for p in paths if not is_binary(p)]
+    # site order defines the row index; a seek point for every record
+    sites = SiteList(sites_vcf, ids=bool(text), stride=1)
+    n_sites = sites.n
+    out_path = str(out_vcf)
+    gz = out_path.endswith(".gz")
+    mode = "wz" if gz else "w"
+    tmp = tempfile.mkdtemp(prefix=".cohort_parts_", dir=Path(out_path).parent)
     _SHARED.clear()
-    _SHARED.update(site_idx=site_idx, n_sites=n_sites)
-    tables: dict[str, dict] = {}
     try:
-        for path, (sample, arrays) in zip(
-            genotype_tsvs, pmap(_load_one, genotype_tsvs, jobs), strict=True
-        ):
-            if not sample:
-                logger.warning("Empty genotype table: %s", path)
-                continue
-            tables[sample] = arrays
+        # text tables of earlier runs: binary copies in the temporary directory
+        converted: dict[str, tuple[str, str]] = {}
+        if text:
+            _SHARED.update(site_idx={sid: i for i, sid in enumerate(sites.ids)},
+                           n_sites=n_sites, sites_digest=sites.digest)
+            sites.ids = []
+            todo = [(p, f"{tmp}/table{k:06d}.gt.npz") for k, p in enumerate(text)]
+            for (src, dst), sample in zip(todo, pmap(_convert_one, todo, jobs), strict=True):
+                converted[src] = (dst, sample)
+            _SHARED.clear()
+        tables = {}
+        for path in paths:
+            if path in converted:
+                dst, sample = converted[path]
+                if not sample:
+                    logger.warning("Empty genotype table: %s", path)
+                    continue
+                t = open_table(dst)
+            else:
+                t = open_table(path)
+                t.check(sites)
+                if t.n_genotyped == 0:   # the text table had no row
+                    logger.warning("Empty genotype table: %s", path)
+                    continue
+            tables[t.sample] = t
         samples = sorted(tables)
         if not samples:
             raise ValueError("No genotype tables to assemble")
         logger.info(
-            "cohort-filter: %d samples x %d sites (%.1f MB in arrays)",
-            len(samples), n_sites, len(samples) * n_sites * 12 / 1e6,
+            "cohort-filter: %d samples x %d sites (%.1f GB of tables, memory-mapped)",
+            len(samples), n_sites, len(samples) * n_sites * 21 / 1e9,
         )
         founders = (
             {ind.sample_id for ind in pedigree.founders()} if pedigree else set(samples)
         )
-        male = hemizygous_x(tables, samples, np.array(x_sites, dtype=np.int64))
+        ordered = [tables[s] for s in samples]
+        # one chrX: from each sample's chrX rows alone (no pass over every site)
+        _SHARED.update(tables=ordered, x_sites=sites.x_sites)
+        male = np.array(list(pmap(_hemizygous_one, range(len(samples)), jobs)), dtype=bool) \
+            if len(sites.x_sites) else np.zeros(len(samples), dtype=bool)
         pos = {s: k for k, s in enumerate(samples)}
         trios = [
             (pos[c.sample_id], pos[f.sample_id], pos[m.sample_id])
@@ -648,9 +690,10 @@ def run_cohort_filter(
                     len(trios))
         logger.info("cohort-filter: %d samples with one chrX", int(male.sum()))
         _SHARED.update(
-            tables=tables, samples=samples, male=male,
+            tables=ordered, samples=samples, male=male,
             is_founder=np.array([s in founders for s in samples]),
             sites_vcf=str(sites_vcf),
+            offsets=np.array(sites.offsets, dtype=np.int64) if sites.offsets else None,
             known_sites=str(known_sites) if known_sites else None,
             artifact_af=artifact_af,
             artifact_gtr_discordance=artifact_gtr_discordance,
@@ -661,37 +704,30 @@ def run_cohort_filter(
             trio={**TRIO_DEFAULTS, **(trio or {})}, trio_idx=trio_idx,
         )
 
-        out_path = str(out_vcf)
-        gz = out_path.endswith(".gz")
-        mode = "wz" if gz else "w"
-        tmp = tempfile.mkdtemp(prefix=".cohort_parts_", dir=Path(out_path).parent)
-        try:
-            n_chunks = 1 if jobs <= 1 else min(max(n_sites, 1), jobs * 4)
-            bounds = np.linspace(0, n_sites, n_chunks + 1).astype(int)
-            ext = ".vcf.gz" if gz else ".vcf"
-            tasks = [
-                (int(bounds[k]), int(bounds[k + 1]), f"{tmp}/part{k:05d}{ext}")
-                for k in range(n_chunks)
-            ]
-            counts = {"sites": 0, "artifact": 0, "ref_artifact": 0, "high_carrier": 0,
-                      "cn_discordant": 0, "common_ref": 0, "chry_no_depth": 0,
-                      "low_transmission": 0, "denovo_excess": 0, "pass": 0}
-            for c in pmap(_write_chunk, tasks, jobs):
-                for k, v in c.items():
-                    counts[k] += v
-            head = f"{tmp}/header{ext}"
-            header = _cohort_header(
-                sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
-                known_common_frac, trio,
-            )
-            with pysam.VariantFile(head, mode, header=header):
-                pass
-            parts = [head] + [t[2] for t in tasks]
-            (concat_bgzf if gz else concat_text)(parts, out_path)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+        rows = block_rows(len(samples), n_sites, jobs)
+        bounds = list(range(0, n_sites, rows)) + [n_sites] if n_sites else [0, 0]
+        ext = ".vcf.gz" if gz else ".vcf"
+        tasks = [
+            (bounds[k], bounds[k + 1], f"{tmp}/part{k:06d}{ext}")
+            for k in range(len(bounds) - 1)
+        ]
+        logger.info("cohort-filter: %d blocks of up to %d sites", len(tasks), rows)
+        counts = dict.fromkeys(_COUNT_KEYS, 0)
+        for c in pmap(_write_chunk, tasks, jobs):
+            for k, v in c.items():
+                counts[k] += v
+        head = f"{tmp}/header{ext}"
+        header = _cohort_header(
+            sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
+            known_common_frac, trio,
+        )
+        with pysam.VariantFile(head, mode, header=header):
+            pass
+        parts = [head] + [t[2] for t in tasks]
+        (concat_bgzf if gz else concat_text)(parts, out_path)
     finally:
         _SHARED.clear()
+        shutil.rmtree(tmp, ignore_errors=True)
     if gz:
         pysam.tabix_index(out_path, preset="vcf", force=True)
     logger.info(
