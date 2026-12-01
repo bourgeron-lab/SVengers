@@ -1,0 +1,104 @@
+# Site configuration of the SVengers benchmark (workflows/benchmark/bench.sh). Copy it outside the repository,
+# fill in the paths of your site, then
+#   workflows/benchmark/bench.sh --config site.toml --tag NAME --dry-run      # check the job scripts
+#   workflows/benchmark/bench.sh --config site.toml --tag NAME                # submit
+# Empty strings are "not set". Path templates take {sample}, and {s1} / {s2} (the sample name's last and
+# second-to-last characters, for sharded sample directories). An arm runs only when its [section] is present.
+
+[run]
+output_root = "/scratch/me/svengers-bench"   # one directory per tag: <output_root>/<tag>/
+# Python of the jobs: SVengers' dependencies (it runs the checkout's source through PYTHONPATH) plus pandas and
+# matplotlib (summary scripts) and truvari (HG002 arm, `svengers bench compare`). Also runs the driver (>= 3.11).
+python = "/opt/envs/svengers/bin/python"
+modules = []                    # `module load`ed in every job, e.g. ["apptainer", "samtools"]
+samtools = "samtools"
+bcftools = "bcftools"
+apptainer = "apptainer"
+apptainer_binds = []            # file systems the Truvari container must see (APPTAINER_BIND), e.g. ["/data"]
+time = "/usr/bin/time"          # GNU time (-v): per-step wall, CPU and peak RSS; "" for none
+
+[slurm]
+partition = ""
+qos = ""
+extra = []                      # more sbatch arguments, e.g. ["--account=lab"]
+max_parallel = 0                # array tasks running at once (0: no limit)
+call = { cpus = 8, mem = "48G", time = "24:00:00" }        # SVengers call + filter, one genome
+eval = { cpus = 2, mem = "8G", time = "1:00:00" }          # truth preparation, Truvari (one tool, one genome)
+summary = { cpus = 2, mem = "16G", time = "4:00:00" }      # tables, figures, HG002 bench compare
+
+# ---------------------------------------------------------------------------------------------------------------
+# Platinum Pedigree (CEPH-1463: NA12878 and three of her children), the protocol of Genome Biology 2026
+# (doi:10.1186/s13059-026-04219-3): Truvari 4.2.2 --typeignore --passonly --pctseq 0, NA12878 within its HQ BED.
+[platinum]
+samples = ["NA12878", "NA12879", "NA12881", "NA12882"]
+hq_sample = "NA12878"
+fasta = "/data/platinum/ref/GRCh38DH.fa"                   # the alignments' reference (with .fai)
+bam = "/data/platinum/bam/{sample}.bam"                    # Illumina 30x, DRAGEN alignments
+snv_vcf = "/data/platinum/snv/{sample}.snv.vcf.gz"         # SNVs for the BAF (DRAGEN family VCF, one sample)
+svengers_config = "/data/platinum/platinum.toml"           # svengers --config: reference tracks of this reference
+resources = "/data/platinum/svengers_resources"            # svengers --resources (GC / N cache)
+model_dir = ""                                             # default: the checkout's models/v15 (CEPH never trained)
+pon = ""                                                   # optional; the reference runs used none (CRAM path)
+truth_vcf = "/data/platinum/truth/merged_hg38.svs.sort.oa.vcf.gz"   # the merged CEPH-1463 truth set
+hq_bed = "/data/platinum/truth/NA12878_hq_v1.2.svs.bed.gz"
+truvari_sif = "/data/sif/truvari.sif"                      # Truvari 4.2.2 container
+# Frozen inputs: the other callers' calls, <frozen_calls>/<tool>/<sample>.vcf.gz (never re-run), and optionally
+# their Truvari outputs under the same protocol, <frozen_eval>/<tool>/<sample>/ (linked instead of re-evaluated).
+frozen_calls = "/data/platinum/frozen/calls"
+frozen_eval = "/data/platinum/frozen/eval"
+frozen_tools = ["svengers28", "manta", "dysgu", "svaba", "octopus", "tiddit", "delly", "clinsv", "gridss", "lumpy",
+                "smoove", "tardis", "popdel", "wham", "cnvpytor", "wisecondorx"]
+frozen_resources = "/data/platinum/frozen/resources.tsv"   # optional: CPU / memory of the frozen callers' runs
+# inv_tools = []                                           # inv_only.tsv tools (default: the tag + frozen_tools)
+[platinum.labels]                                          # display names in the figures
+svengers28 = "SVengers v2.8"
+
+# ---------------------------------------------------------------------------------------------------------------
+# GIAB HG002, `svengers bench compare` (Truvari of the environment, stratified by size / segdup / LCR), SVengers on
+# both inputs: the CRAM path (depth counted from the CRAM) and the cohort fast path (1 kb depth bedgraph + PoN).
+[hg002]
+sample = "HG002"
+fasta = "/data/ref/GRCh38.fasta"
+cram = "/data/giab/HG002.cram"
+snv_vcf = "/data/giab/HG002.snv.vcf.gz"                    # CRAM path BAF
+depth_bedgraph = "/data/giab/HG002.by1000.bedgraph.gz"     # fast path (mosdepth 1 kb)
+vaf_bedgraph = "/data/giab/HG002.vaf.bedgraph.gz"          # fast path BAF
+pon = "/data/pon/founders.pon.zarr"                        # fast path panel of normals
+cram_pon = ""                                              # optional PoN for the CRAM path (reference runs: none)
+svengers_config = "/data/site.toml"
+resources = "/data/svengers_resources"
+model_dir = "/data/models/v15_noHG002"                     # REQUIRED: a model never trained on HG002
+segdup_bed = "/data/ref/GRCh38GenomicSuperDup.bed.gz"
+lcr_bed = "/data/ref/selfchain-LCR.hg38.bed"
+tr_bed = ""
+[hg002.truth.v5q]
+vcf = "/data/giab/HG002_GRCh38_v5.0q_stvar.vcf.gz"
+bed = "/data/giab/HG002_GRCh38_v5.0q_stvar.benchmark.bed"
+[hg002.truth.tandem]                                       # `svengers bench dup-truth` of v5.0q
+vcf = "/data/giab/HG002_v5.0q_tandem.vcf.gz"
+bed = "/data/giab/HG002_GRCh38_v5.0q_stvar.benchmark.bed"
+[hg002.truth.cmrg]
+vcf = "/data/giab/HG002_GRCh38_CMRG_SV_v1.00.vcf.gz"
+bed = "/data/giab/HG002_GRCh38_CMRG_SV_v1.00.bed"
+[hg002.frozen]                                             # name = "path" (VCF) or "kind=path" (vcf-all, wisecondorx)
+manta = "/data/giab/frozen/manta/diploidSV.vcf.gz"
+delly = "/data/giab/frozen/HG002.delly.vcf.gz"
+dysgu = "/data/giab/frozen/HG002.dysgu.vcf.gz"
+clinsv = "/data/giab/frozen/clinsv_HG002.vcf.gz"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Internal arm: recall of CNVs curated by eye in IGV (>= 10 kb) in a set of normal genomes of your own cohorts;
+# SVengers on the production (cohort fast) path, per-sample filtered VCF. Delete this section if you have none.
+[ghfc]
+samples = "/data/internal/samples.tsv"                     # TSV with a `sample` column
+manifest = "/data/internal/cohort.manifest.tsv"            # sample_id, cram, depth_bedgraph, vaf_bedgraph
+truth = "/data/internal/igv/per_event.tsv"                 # sample, contig, start, end, svtype, validation
+fasta = "/data/ref/GRCh38.fasta"
+svengers_config = "/data/site.toml"
+resources = "/data/svengers_resources"
+pon = "/data/pon/founders.pon.zarr"
+model_dir = ""                                             # default: the checkout's models/v15
+[ghfc.frozen]                                              # tool = call path template; a .bed is WisecondorX's
+manta = "/data/internal/frozen/manta/{sample}.vcf.gz"
+clinsv = "/data/internal/samples/{s1}/{s2}/{sample}/ClinSV/SV-CNV.vcf.gz"
+wisecondorx = "/data/internal/samples/{s1}/{s2}/{sample}/wisecondorx/{sample}_aberrations.chr.bed"
