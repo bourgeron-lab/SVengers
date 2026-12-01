@@ -59,6 +59,53 @@ def _create_array(group: zarr.Group, name: str, data: np.ndarray, chunk: int) ->
         group.create_dataset(name, data=data, chunks=chunks)
 
 
+class PackedSeqs:
+    """Clip sequences as one byte blob and their offsets (sequence i is
+    ``blob[offsets[i]:offsets[i + 1]]``), the store's own layout: no Python
+    object per clip. Indexing gives bytes, as a list of sequences would."""
+
+    __slots__ = ("offsets", "blob")
+
+    def __init__(self, offsets: np.ndarray, blob: np.ndarray):
+        self.offsets = offsets   # uint64[n + 1], offsets[0] == 0
+        self.blob = blob         # uint8
+
+    @classmethod
+    def from_list(cls, seqs: list[bytes]) -> PackedSeqs:
+        offsets = np.zeros(len(seqs) + 1, dtype=np.uint64)
+        np.cumsum([len(s) for s in seqs], out=offsets[1:])
+        return cls(offsets, np.frombuffer(b"".join(seqs), dtype=np.uint8))
+
+    def __len__(self) -> int:
+        return len(self.offsets) - 1
+
+    def __getitem__(self, i) -> bytes:
+        return self.blob[int(self.offsets[i]) : int(self.offsets[i + 1])].tobytes()
+
+    def __iter__(self):
+        for i in range(len(self)):
+            yield self[i]
+
+    def take(self, order: np.ndarray, chunk: int = 65_536) -> PackedSeqs:
+        """The sequences in ``order``, packed again (one output copy, gathered
+        a chunk of sequences at a time)."""
+        starts = self.offsets[:-1].astype(np.int64)[order]
+        lens = np.diff(self.offsets).astype(np.int64)[order]
+        offsets = np.zeros(len(order) + 1, dtype=np.uint64)
+        np.cumsum(lens, out=offsets[1:])
+        blob = np.empty(int(offsets[-1]), dtype=np.uint8)
+        for a in range(0, len(order), chunk):
+            b = min(a + chunk, len(order))
+            o0, o1 = int(offsets[a]), int(offsets[b])
+            if o1 == o0:
+                continue
+            # byte j of the output chunk comes from its sequence's start + rank
+            local = offsets[a:b].astype(np.int64) - o0
+            src = np.repeat(starts[a:b] - local, lens[a:b]) + np.arange(o1 - o0)
+            blob[o0:o1] = self.blob[src]
+        return PackedSeqs(offsets, blob)
+
+
 @dataclass
 class InsertModel:
     mu: float
@@ -81,6 +128,16 @@ def write_baf_group(contig_group: zarr.Group, pos: np.ndarray, vaf: np.ndarray,
 
 
 class EvidenceStoreWriter:
+    @classmethod
+    def append(cls, path: str | Path) -> EvidenceStoreWriter:
+        """A writer on an existing store, attributes untouched: a CRAM-scan
+        worker adding its own contig's group (one writer per contig group; the
+        root group and its attributes are the parent's)."""
+        self = cls.__new__(cls)
+        self.path = Path(path)
+        self.root = zarr.open_group(str(self.path), mode="r+")
+        return self
+
     def __init__(self, path: str | Path, sample: str, reference_id: str, bin_size: int):
         self.path = Path(path)
         # zarr format 3, as production writes it (zarr >= 3 still reads older v2 stores)
@@ -154,7 +211,7 @@ class EvidenceStoreWriter:
         side: np.ndarray,
         mapq: np.ndarray,
         cliplen: np.ndarray,
-        seqs: list[bytes] | None = None,
+        seqs: list[bytes] | PackedSeqs | None = None,
     ) -> None:
         order = np.argsort(pos, kind="stable")
         g = self._contig(contig).create_group("sr")
@@ -163,12 +220,11 @@ class EvidenceStoreWriter:
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "cliplen", cliplen[order].astype(np.uint16), _EVENT_CHUNK)
         if seqs is not None and len(seqs) == len(pos):
-            ordered = [seqs[i] for i in order]
-            offsets = np.zeros(len(ordered) + 1, dtype=np.uint64)
-            np.cumsum([len(s) for s in ordered], out=offsets[1:])
-            blob = np.frombuffer(b"".join(ordered), dtype=np.uint8)
-            _create_array(g, "seq_offset", offsets, _EVENT_CHUNK)
-            _create_array(g, "seq_blob", blob.copy(), _EVENT_CHUNK * 8)
+            if not isinstance(seqs, PackedSeqs):
+                seqs = PackedSeqs.from_list(seqs)
+            ordered = seqs.take(order)
+            _create_array(g, "seq_offset", ordered.offsets, _EVENT_CHUNK)
+            _create_array(g, "seq_blob", ordered.blob, _EVENT_CHUNK * 8)
 
 
 class EvidenceStore:
@@ -302,14 +358,23 @@ class EvidenceStore:
         sl = self._ranged(sr, "pos", start, end)
         out: dict = {name: sr[name][sl] for name in ("pos", "side", "mapq", "cliplen")}
         if with_seq:
-            try:
-                offsets = sr["seq_offset"][sl.start : sl.stop + 1]
-                blob = sr["seq_blob"][int(offsets[0]) : int(offsets[-1])].tobytes()
-                base = int(offsets[0])
-                out["seq"] = [
-                    blob[int(offsets[i]) - base : int(offsets[i + 1]) - base]
-                    for i in range(len(offsets) - 1)
-                ]
-            except KeyError:  # schema 0.1 store: no sequences recorded
-                out["seq"] = [b""] * (sl.stop - sl.start)
+            out["seq"] = list(self._packed_seqs(sr, sl))
         return out
+
+    def sr_seqs(self, contig: str, start: int, end: int) -> PackedSeqs:
+        """The clip sequences of ``sr(contig, start, end)``, packed (empty
+        sequences on a schema 0.1 store, which recorded none)."""
+        try:
+            sr = self.root[contig]["sr"]
+        except KeyError:
+            return PackedSeqs(np.zeros(1, np.uint64), np.zeros(0, np.uint8))
+        return self._packed_seqs(sr, self._ranged(sr, "pos", start, end))
+
+    @staticmethod
+    def _packed_seqs(sr: zarr.Group, sl: slice) -> PackedSeqs:
+        try:
+            offsets = sr["seq_offset"][sl.start : sl.stop + 1]
+        except KeyError:  # schema 0.1 store: no sequences recorded
+            return PackedSeqs(np.zeros(sl.stop - sl.start + 1, np.uint64), np.zeros(0, np.uint8))
+        blob = sr["seq_blob"][int(offsets[0]) : int(offsets[-1])]
+        return PackedSeqs((offsets - offsets[0]).astype(np.uint64), blob)

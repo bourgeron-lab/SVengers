@@ -21,6 +21,7 @@ The insert-size model is fit beforehand on a sample of proper pairs.
 from __future__ import annotations
 
 import logging
+from array import array
 from dataclasses import dataclass, field
 from multiprocessing import get_context
 
@@ -28,7 +29,17 @@ import numpy as np
 import pysam
 
 from ..config import ExtractConfig
-from .store import PE_DEL, PE_DUP, PE_INTER, PE_INV, SR_LEFT_CLIP, SR_RIGHT_CLIP, InsertModel
+from .store import (
+    PE_DEL,
+    PE_DUP,
+    PE_INTER,
+    PE_INV,
+    SR_LEFT_CLIP,
+    SR_RIGHT_CLIP,
+    EvidenceStoreWriter,
+    InsertModel,
+    PackedSeqs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +82,8 @@ class ContigEvidence:
     depth: np.ndarray                     # float32 read-start counts per bin
     pe: dict[str, np.ndarray] = field(default_factory=dict)
     sr: dict[str, np.ndarray] = field(default_factory=dict)
-    sr_seq: list[bytes] = field(default_factory=list)  # clip sequences, aligned with sr rows
+    # clip sequences, aligned with sr rows (PackedSeqs from the scan)
+    sr_seq: list[bytes] | PackedSeqs = field(default_factory=list)
     cig: dict[str, np.ndarray] = field(default_factory=dict)  # large CIGAR deletions
     ins: dict[str, np.ndarray] = field(default_factory=dict)  # binned insert-size track
     n_reads: int = 0
@@ -146,18 +158,22 @@ def scan_contig(
     min_clip_q = config.min_clip_baseq
     max_span = config.max_discordant_insert
 
-    pe_pos1: list[int] = []
-    pe_pos2: list[int] = []
-    pe_mate_tid: list[int] = []
-    pe_orient: list[int] = []
-    pe_mapq: list[int] = []
-    sr_pos: list[int] = []
-    sr_side: list[int] = []
-    sr_mapq: list[int] = []
-    sr_cliplen: list[int] = []
-    sr_seq: list[bytes] = []
-    cig_pos: list[int] = []
-    cig_len: list[int] = []
+    # typed arrays, not lists: 1-4 bytes per value instead of a pointer and
+    # an int object (a junction-dense contig has tens of millions of clips);
+    # the clip sequences go to one byte blob with offsets (PackedSeqs)
+    pe_pos1 = array("I")
+    pe_pos2 = array("I")
+    pe_mate_tid = array("i")
+    pe_orient = array("B")
+    pe_mapq = array("B")
+    sr_pos = array("I")
+    sr_side = array("B")
+    sr_mapq = array("B")
+    sr_cliplen = array("H")
+    sr_blob = bytearray()
+    sr_end = array("Q", [0])        # sequence i is sr_blob[sr_end[i]:sr_end[i + 1]]
+    cig_pos = array("I")
+    cig_len = array("I")
     min_cigar = config.min_cigar_sv
     merge_gap = config.cigar_merge_gap
 
@@ -226,7 +242,9 @@ def scan_contig(
                         sr_mapq.append(mapq)
                         sr_cliplen.append(min(len0, 65535))
                         seq = rec.query_sequence
-                        sr_seq.append(seq[:len0].encode() if seq else b"")
+                        if seq:
+                            sr_blob += seq[:len0].encode()
+                        sr_end.append(len(sr_blob))
                 # large CIGAR deletions (op 2 = D): walk ref-consuming ops.
                 # Nearby D ops within one read are summed — aligners often
                 # fragment one VNTR-contraction deletion into several gaps.
@@ -261,7 +279,9 @@ def scan_contig(
                         sr_mapq.append(mapq)
                         sr_cliplen.append(min(lenn, 65535))
                         seq = rec.query_sequence
-                        sr_seq.append(seq[qlen - lenn :].encode() if seq else b"")
+                        if seq:
+                            sr_blob += seq[qlen - lenn :].encode()
+                        sr_end.append(len(sr_blob))
 
             # ---- local insert-size track (proper pairs, leftmost read)
             if (flag & proper) == proper:
@@ -312,31 +332,51 @@ def scan_contig(
         contig=contig,
         depth=depth_n.astype(np.float32),
         pe={
-            "pos1": np.asarray(pe_pos1, np.uint32),
-            "pos2": np.asarray(pe_pos2, np.uint32),
-            "mate_tid": np.asarray(pe_mate_tid, np.int32),
-            "orient": np.asarray(pe_orient, np.uint8),
-            "mapq": np.asarray(pe_mapq, np.uint8),
+            "pos1": _np(pe_pos1, np.uint32),
+            "pos2": _np(pe_pos2, np.uint32),
+            "mate_tid": _np(pe_mate_tid, np.int32),
+            "orient": _np(pe_orient, np.uint8),
+            "mapq": _np(pe_mapq, np.uint8),
         },
         sr={
-            "pos": np.asarray(sr_pos, np.uint32),
-            "side": np.asarray(sr_side, np.uint8),
-            "mapq": np.asarray(sr_mapq, np.uint8),
-            "cliplen": np.asarray(sr_cliplen, np.uint16),
+            "pos": _np(sr_pos, np.uint32),
+            "side": _np(sr_side, np.uint8),
+            "mapq": _np(sr_mapq, np.uint8),
+            "cliplen": _np(sr_cliplen, np.uint16),
         },
-        sr_seq=sr_seq,
+        sr_seq=PackedSeqs(_np(sr_end, np.uint64), np.frombuffer(sr_blob, dtype=np.uint8)),
         cig={
-            "pos": np.asarray(cig_pos, np.uint32),
-            "svlen": np.asarray(cig_len, np.uint32),
+            "pos": _np(cig_pos, np.uint32),
+            "svlen": _np(cig_len, np.uint32),
         },
         ins={"sum": ins_sum.astype(np.float32), "n": ins_n},
         n_reads=n_reads,
     )
 
 
+def _np(values: array, dtype) -> np.ndarray:
+    """A typed array's values as numpy (the same values np.asarray(list, dtype) gives)."""
+    return np.frombuffer(values, dtype=dtype) if len(values) else np.zeros(0, dtype)
+
+
+def write_contig_evidence(writer: EvidenceStoreWriter, ev: ContigEvidence) -> None:
+    """One contig's junction evidence into its store group."""
+    writer.write_pe(ev.contig, **ev.pe)
+    writer.write_sr(ev.contig, **ev.sr, seqs=ev.sr_seq)
+    writer.write_cig(ev.contig, **ev.cig)
+    if ev.ins:
+        writer.write_ins(ev.contig, **ev.ins)
+
+
 def _scan_worker(args) -> ContigEvidence:
-    cram, fasta, contig, length, insert, config, count_depth = args
-    return scan_contig(cram, fasta, contig, length, insert, config, count_depth)
+    cram, fasta, contig, length, insert, config, count_depth, store = args
+    ev = scan_contig(cram, fasta, contig, length, insert, config, count_depth)
+    if store is None:
+        return ev
+    # the worker writes its contig's evidence and hands back the depth only:
+    # the parent never holds every contig's evidence at once
+    write_contig_evidence(EvidenceStoreWriter.append(store), ev)
+    return ContigEvidence(contig=contig, depth=ev.depth, n_reads=ev.n_reads)
 
 
 def scan_cram(
@@ -346,16 +386,23 @@ def scan_cram(
     config: ExtractConfig,
     threads: int = 8,
     count_depth: bool = True,
+    store: str | None = None,
 ) -> tuple[InsertModel, dict[str, ContigEvidence]]:
     """Fit the insert model, then scan all contigs (in parallel).
-    ``count_depth=False``: no read-start depth (the depth comes from a bedgraph)."""
+    ``count_depth=False``: no read-start depth (the depth comes from a bedgraph).
+    ``store``: an evidence store (root group already created) each worker
+    writes its contig's junction evidence to; the results then hold the
+    depth and read counts only."""
     fit_contigs = [c for c in contigs if c not in ("chrY", "chrM")][:4]
     insert = fit_insert_model(cram, fasta, fit_contigs, config)
 
     # longest contigs first: chr1 submitted last would finish alone, long
     # after the small ones (results keep the contigs' order)
     order = sorted(contigs, key=lambda c: -contigs[c])
-    jobs = [(cram, fasta, contig, contigs[contig], insert, config, count_depth) for contig in order]
+    jobs = [
+        (cram, fasta, contig, contigs[contig], insert, config, count_depth, store)
+        for contig in order
+    ]
     results: dict[str, ContigEvidence] = {}
     if threads <= 1 or len(jobs) == 1:
         for job in jobs:
