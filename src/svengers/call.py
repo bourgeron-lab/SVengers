@@ -132,17 +132,20 @@ def _junction_source(path: str, lengths: dict[str, int]) -> tuple[EvidenceStore,
     return src, insert
 
 
-def contig_evidence(src: EvidenceStore, name: str, length: int, with_seq: bool = False):
+def contig_evidence(src: EvidenceStore, name: str, length: int, with_seq: bool = False,
+                    full: bool = False):
     """One contig's junction evidence (a ContigEvidence without the depth)
     read back from an evidence store. The store keeps each table sorted by
     position (stable): the order every consumer sorts the scan's tables to.
-    ``with_seq``: the clip sequences too, packed."""
+    ``with_seq``: the clip sequences too, packed. ``full``: the optional
+    evidence of schema 0.8 too, when the store has it (what a re-call copies;
+    the calling itself reads none of it)."""
     from .extract.scan import ContigEvidence
     from .extract.store import PackedSeqs
 
     ev = ContigEvidence(contig=name, depth=np.zeros(0, np.float32))
     if src.has_contig(name) and src.has_junction_evidence(name):
-        ev.pe = src.pe(name, 0, length + 1)
+        ev.pe = src.pe(name, 0, length + 1, extra=full)
         ev.sr = src.sr(name, 0, length + 1)
         if with_seq:
             ev.sr_seq = src.sr_seqs(name, 0, length + 1)
@@ -171,7 +174,7 @@ def evidence_from_store(path: str, lengths: dict[str, int]):
     src, insert = _junction_source(path, lengths)
     out = {}
     for name, length in lengths.items():
-        ev = contig_evidence(src, name, length, with_seq=True)
+        ev = contig_evidence(src, name, length, with_seq=True, full=True)
         ev.sr_seq = list(ev.sr_seq)
         out[name] = ev
     return insert, out
@@ -399,7 +402,7 @@ def run_call(
             from .extract.scan import write_contig_evidence
 
             write_contig_evidence(
-                writer, contig_evidence(source, name, lengths[name], with_seq=True)
+                writer, contig_evidence(source, name, lengths[name], with_seq=True, full=True)
             )
     # from here the junction evidence is read back from the run's own store,
     # one contig at a time

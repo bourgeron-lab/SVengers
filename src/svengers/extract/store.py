@@ -42,6 +42,9 @@ SCHEMA_VERSION = "0.7"
 SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7"}
 
 PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3
+# pe/strand bits (schema 0.8): the recorded read (pos1) is reverse / its mate is
+PE_STRAND_REVERSE, PE_STRAND_MATE_REVERSE = 1, 2
+PE_OPTIONAL = ("strand",)       # pe arrays a store may lack (absent before 0.8)
 SR_LEFT_CLIP, SR_RIGHT_CLIP = 0, 1
 
 _DEPTH_CHUNK = 262_144   # bins per chunk (~26 Mb of genome at 100 bp bins)
@@ -184,7 +187,11 @@ class EvidenceStoreWriter:
         mate_tid: np.ndarray,
         orient: np.ndarray,
         mapq: np.ndarray,
+        strand: np.ndarray | None = None,
     ) -> None:
+        """``strand`` (schema 0.8, optional): bit 0 the recorded read is
+        reverse, bit 1 its mate is; not written when None (a re-call from an
+        older store)."""
         order = np.argsort(pos1, kind="stable")
         g = self._contig(contig).create_group("pe")
         _create_array(g, "pos1", pos1[order].astype(np.uint32), _EVENT_CHUNK)
@@ -192,6 +199,8 @@ class EvidenceStoreWriter:
         _create_array(g, "mate_tid", mate_tid[order].astype(np.int32), _EVENT_CHUNK)
         _create_array(g, "orient", orient[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
+        if strand is not None:
+            _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
 
     def write_ins(self, contig: str, sum: np.ndarray, n: np.ndarray) -> None:  # noqa: A002
         g = self._contig(contig).create_group("ins")
@@ -316,15 +325,21 @@ class EvidenceStore:
         sl = self._ranged(baf, "pos", start, end)
         return {name: baf[name][sl] for name in ("pos", "vaf", "dp")}
 
-    def pe(self, contig: str, start: int, end: int) -> dict[str, np.ndarray]:
-        """Discordant pairs whose LEFT anchor falls in [start, end)."""
+    def pe(self, contig: str, start: int, end: int,
+           extra: bool = False) -> dict[str, np.ndarray]:
+        """Discordant pairs whose LEFT anchor falls in [start, end).
+        ``extra``: the optional arrays too (``strand``, schema 0.8), when the
+        store has them."""
         g = self.root[contig]
         try:
             pe = g["pe"]
         except KeyError:
             return {k: np.array([]) for k in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
         sl = self._ranged(pe, "pos1", start, end)
-        return {name: pe[name][sl] for name in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
+        names = ["pos1", "pos2", "mate_tid", "orient", "mapq"]
+        if extra:
+            names += [k for k in PE_OPTIONAL if k in pe]
+        return {name: pe[name][sl] for name in names}
 
     def ins(self, contig: str) -> dict[str, np.ndarray] | None:
         """Binned insert-size track (sum, n) for the whole contig, or None."""

@@ -7,7 +7,9 @@ collecting, per record and with minimal Python work:
   non-duplicate) — scale-free, the GC/ratio normalization downstream is
   invariant to counting reads vs coverage;
 - discordant pairs: orientation class DEL/DUP/INV/INTER (recorded once, from
-  the leftmost read of the pair);
+  the leftmost read of the pair), with the strands of both reads (``strand``
+  bit 0: the recorded read is reverse, bit 1: its mate is reverse; it tells
+  the ++ from the -- pairs PE_INV lumps together, and orients PE_INTER pairs);
 - split reads: soft-clip positions >= min_clip_len with decent clip base
   quality;
 - CIGAR deletions: D operations >= min_cigar_sv bp in primary alignments —
@@ -166,6 +168,7 @@ def scan_contig(
     pe_mate_tid = array("i")
     pe_orient = array("B")
     pe_mapq = array("B")
+    pe_strand = array("B")      # bit 0: this read reverse, bit 1: mate reverse
     sr_pos = array("I")
     sr_side = array("B")
     sr_mapq = array("B")
@@ -304,6 +307,7 @@ def scan_contig(
                     pe_mate_tid.append(mate_tid)
                     pe_orient.append(PE_INTER)
                     pe_mapq.append(mapq)
+                    pe_strand.append((flag >> 4) & 3)   # 0x10 -> bit 0, 0x20 -> bit 1
                 continue
             if pos > mate_pos or (pos == mate_pos and flag & _REVERSE):
                 continue  # rightmost read of the pair: already recorded
@@ -325,6 +329,7 @@ def scan_contig(
             pe_mate_tid.append(mate_tid)
             pe_orient.append(orient)
             pe_mapq.append(mapq)
+            pe_strand.append((flag >> 4) & 3)
 
     _flush_depth_buffer()
     _flush_insert_buffer()
@@ -337,6 +342,7 @@ def scan_contig(
             "mate_tid": _np(pe_mate_tid, np.int32),
             "orient": _np(pe_orient, np.uint8),
             "mapq": _np(pe_mapq, np.uint8),
+            "strand": _np(pe_strand, np.uint8),
         },
         sr={
             "pos": _np(sr_pos, np.uint32),

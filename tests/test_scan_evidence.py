@@ -1,0 +1,140 @@
+"""The CRAM scan's evidence (schema 0.8 additions) on small synthetic BAMs:
+each test writes a handful of records by hand, scans the contig and checks
+the arrays, then their round trip through the evidence store."""
+
+from __future__ import annotations
+
+import numpy as np
+import pysam
+import pytest
+
+from svengers.config import ExtractConfig
+from svengers.extract.scan import scan_contig, write_contig_evidence
+from svengers.extract.store import (
+    PE_DEL,
+    PE_DUP,
+    PE_INTER,
+    PE_INV,
+    EvidenceStore,
+    EvidenceStoreWriter,
+    InsertModel,
+)
+
+CONTIGS = {"chr1": 20_000, "chr2": 10_000}
+INSERT = InsertModel(mu=400.0, sigma=40.0, n_pairs=100_000, read_length=100.0)
+RL = 100
+
+
+def _fasta(tmp_path):
+    rng = np.random.default_rng(3)
+    fa = tmp_path / "ref.fa"
+    with open(fa, "w") as fh:
+        for name, length in CONTIGS.items():
+            fh.write(f">{name}\n{''.join(rng.choice(list('ACGT'), length))}\n")
+    pysam.faidx(str(fa))
+    return str(fa)
+
+
+def _read(header, pos, cigar="100M", flag=0x1 | 0x40, mapq=60, tid=0, mate_tid=0,
+          mate_pos=None, seq=None, tags=()):
+    """One aligned record; ``flag`` as given (paired by default)."""
+    a = pysam.AlignedSegment(header)
+    a.query_name = f"r{pos}_{flag}_{cigar}"
+    a.flag = flag
+    a.reference_id = tid
+    a.reference_start = pos
+    a.mapping_quality = mapq
+    a.cigarstring = cigar
+    qlen = sum(n for op, n in a.cigartuples if op in (0, 1, 4, 7, 8))
+    a.next_reference_id = mate_tid
+    a.next_reference_start = pos if mate_pos is None else mate_pos
+    a.query_sequence = seq if seq is not None else ("ACGT" * qlen)[:qlen]
+    a.query_qualities = pysam.qualitystring_to_array("I" * qlen)
+    for t, v in tags:
+        a.set_tag(t, v)
+    return a
+
+
+def _bam(tmp_path, build):
+    """A sorted, indexed BAM of the records ``build(header)`` returns."""
+    header = pysam.AlignmentHeader.from_dict(
+        {"HD": {"VN": "1.6", "SO": "coordinate"},
+         "SQ": [{"SN": n, "LN": length} for n, length in CONTIGS.items()]}
+    )
+    recs = sorted(build(header), key=lambda a: (a.reference_id, a.reference_start))
+    path = tmp_path / "reads.bam"
+    with pysam.AlignmentFile(str(path), "wb", header=header) as out:
+        for a in recs:
+            out.write(a)
+    pysam.index(str(path))
+    return str(path)
+
+
+def _scan(tmp_path, build, contig="chr1", **cfg):
+    fa = _fasta(tmp_path)
+    bam = _bam(tmp_path, build)
+    return scan_contig(bam, fa, contig, CONTIGS[contig], INSERT, ExtractConfig(**cfg))
+
+
+def _store(tmp_path, ev):
+    w = EvidenceStoreWriter(tmp_path / "S.evidence.zarr", "S", "ref", 100)
+    write_contig_evidence(w, ev)
+    return EvidenceStore(tmp_path / "S.evidence.zarr")
+
+
+P, R1, REV, MREV = 0x1, 0x40, 0x10, 0x20
+
+
+def test_discordant_pairs_keep_both_strands(tmp_path):
+    """pe/strand: bit 0 the recorded (leftmost) read is reverse, bit 1 its
+    mate is. PE_INV lumps ++ and -- pairs; the strand tells them apart, and
+    orients the inter-contig pairs, which kept no strand before."""
+    def build(h):
+        return [
+            _read(h, 1000, flag=P | R1 | MREV, mate_pos=3000),          # DEL +/-
+            _read(h, 3000, flag=P | REV, mate_pos=1000),                # its mate (not recorded again)
+            _read(h, 2000, flag=P | R1 | REV, mate_pos=2300),           # DUP -/+
+            _read(h, 5000, flag=P | R1, mate_pos=7000),                 # INV ++
+            _read(h, 6000, flag=P | R1 | REV | MREV, mate_pos=8000),    # INV --
+            _read(h, 9000, flag=P | R1 | REV, mate_tid=1, mate_pos=500),  # chr1 -> chr2, -/+
+            _read(h, 9500, flag=P | R1 | MREV, mate_pos=9800),          # concordant: none
+        ]
+
+    ev = _scan(tmp_path, build)
+    assert ev.pe["pos1"].tolist() == [1000, 2000, 5000, 6000, 9000]
+    assert ev.pe["orient"].tolist() == [PE_DEL, PE_DUP, PE_INV, PE_INV, PE_INTER]
+    assert ev.pe["strand"].tolist() == [0b10, 0b01, 0b00, 0b11, 0b01]
+    assert ev.pe["strand"].dtype == np.uint8
+
+    st = _store(tmp_path, ev)
+    pe = st.pe("chr1", 0, 20_000, extra=True)
+    assert pe["strand"].tolist() == [2, 1, 0, 3, 1]
+    assert "strand" not in st.pe("chr1", 0, 20_000)   # callers read what they read before
+
+
+def test_older_store_has_no_strand(tmp_path):
+    """A store written without the strand array (before 0.8): readers get
+    the five arrays they always got, and no ``strand``."""
+    w = EvidenceStoreWriter(tmp_path / "old.zarr", "S", "ref", 100)
+    w.write_pe("chr1", np.array([5, 1]), np.array([900, 800]), np.zeros(2), np.zeros(2),
+               np.full(2, 60))
+    pe = EvidenceStore(tmp_path / "old.zarr").pe("chr1", 0, 1000, extra=True)
+    assert sorted(pe) == ["mapq", "mate_tid", "orient", "pos1", "pos2"]
+    assert pe["pos1"].tolist() == [1, 5]
+
+
+@pytest.mark.parametrize("fmt", ["bam", "cram"])
+def test_strand_same_on_cram(tmp_path, fmt):
+    """The CRAM decoding options (no aux tags) keep the flags the strand comes from."""
+    def build(h):
+        return [_read(h, 1000, flag=P | R1 | REV | MREV, mate_pos=3000)]
+
+    fa = _fasta(tmp_path)
+    bam = _bam(tmp_path, build)
+    path = bam
+    if fmt == "cram":
+        path = str(tmp_path / "reads.cram")
+        pysam.view("-C", "-T", fa, "-o", path, bam, catch_stdout=False)
+        pysam.index(path)
+    ev = scan_contig(path, fa, "chr1", CONTIGS["chr1"], INSERT, ExtractConfig())
+    assert ev.pe["strand"].tolist() == [3]
