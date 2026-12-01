@@ -202,6 +202,16 @@ class EvidenceStoreWriter:
         if strand is not None:
             _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
 
+    def write_oea(self, contig: str, pos: np.ndarray, strand: np.ndarray,
+                  mapq: np.ndarray) -> None:
+        """<contig>/oea/{pos,strand,mapq} (schema 0.8): one-end-anchored
+        reads, sorted by position."""
+        order = np.argsort(pos, kind="stable")
+        g = self._contig(contig).create_group("oea")
+        _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
+        _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
+
     def write_ins(self, contig: str, sum: np.ndarray, n: np.ndarray) -> None:  # noqa: A002
         g = self._contig(contig).create_group("ins")
         _create_array(g, "sum", sum.astype(np.float32), _DEPTH_CHUNK)
@@ -340,6 +350,21 @@ class EvidenceStore:
         if extra:
             names += [k for k in PE_OPTIONAL if k in pe]
         return {name: pe[name][sl] for name in names}
+
+    def _optional_group(self, contig: str, name: str) -> zarr.Group | None:
+        try:
+            return self.root[contig][name]
+        except KeyError:
+            return None
+
+    def oea(self, contig: str, start: int, end: int) -> dict[str, np.ndarray] | None:
+        """One-end-anchored reads at [start, end), or None when the store
+        has none recorded (before schema 0.8, or a re-call from such a store)."""
+        g = self._optional_group(contig, "oea")
+        if g is None:
+            return None
+        sl = self._ranged(g, "pos", start, end)
+        return {name: g[name][sl] for name in ("pos", "strand", "mapq")}
 
     def ins(self, contig: str) -> dict[str, np.ndarray] | None:
         """Binned insert-size track (sum, n) for the whole contig, or None."""

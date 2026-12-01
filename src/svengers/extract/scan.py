@@ -12,6 +12,10 @@ collecting, per record and with minimal Python work:
   the ++ from the -- pairs PE_INV lumps together, and orients PE_INTER pairs);
 - split reads: soft-clip positions >= min_clip_len with decent clip base
   quality;
+- one-end-anchored reads: a mapped read whose mate is unmapped (position,
+  strand, MAPQ), under the same filters as the discordant pairs: primary
+  (neither secondary nor supplementary), not duplicate, not QC-fail, MAPQ >=
+  min_mapq_evidence. The mate's sequence is not decoded or kept;
 - CIGAR deletions: D operations >= min_cigar_sv bp in primary alignments —
   the dominant (often only) evidence for 50-300 bp deletions, which bwa
   aligns THROUGH rather than clipping (raw-candidate recall for that size
@@ -87,6 +91,8 @@ class ContigEvidence:
     # clip sequences, aligned with sr rows (PackedSeqs from the scan)
     sr_seq: list[bytes] | PackedSeqs = field(default_factory=list)
     cig: dict[str, np.ndarray] = field(default_factory=dict)  # large CIGAR deletions
+    # schema 0.8 groups; None = not collected (a re-call from an older store)
+    oea: dict[str, np.ndarray] | None = None   # one-end-anchored reads
     ins: dict[str, np.ndarray] = field(default_factory=dict)  # binned insert-size track
     n_reads: int = 0
 
@@ -169,6 +175,9 @@ def scan_contig(
     pe_orient = array("B")
     pe_mapq = array("B")
     pe_strand = array("B")      # bit 0: this read reverse, bit 1: mate reverse
+    oea_pos = array("I")
+    oea_strand = array("B")     # 1 = the mapped read is reverse
+    oea_mapq = array("B")
     sr_pos = array("I")
     sr_side = array("B")
     sr_mapq = array("B")
@@ -295,6 +304,14 @@ def scan_contig(
                     if len(buf_mid) >= 2_000_000:
                         _flush_insert_buffer()
 
+            # ---- one end anchored: paired, mate unmapped (this read passed
+            # every filter of the discordant pairs above)
+            if (flag & paired_mate_mapped) == paired_mate_mapped:
+                oea_pos.append(pos)
+                oea_strand.append((flag >> 4) & 1)
+                oea_mapq.append(mapq)
+                continue
+
             # ---- discordant pairs (record once, from the leftmost read)
             if (flag & paired_mate_mapped) != _PAIRED:
                 continue
@@ -356,6 +373,11 @@ def scan_contig(
             "svlen": _np(cig_len, np.uint32),
         },
         ins={"sum": ins_sum.astype(np.float32), "n": ins_n},
+        oea={
+            "pos": _np(oea_pos, np.uint32),
+            "strand": _np(oea_strand, np.uint8),
+            "mapq": _np(oea_mapq, np.uint8),
+        },
         n_reads=n_reads,
     )
 
@@ -372,6 +394,8 @@ def write_contig_evidence(writer: EvidenceStoreWriter, ev: ContigEvidence) -> No
     writer.write_cig(ev.contig, **ev.cig)
     if ev.ins:
         writer.write_ins(ev.contig, **ev.ins)
+    if ev.oea is not None:
+        writer.write_oea(ev.contig, **ev.oea)
 
 
 def _scan_worker(args) -> ContigEvidence:

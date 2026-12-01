@@ -44,8 +44,11 @@ def _read(header, pos, cigar="100M", flag=0x1 | 0x40, mapq=60, tid=0, mate_tid=0
     a.reference_id = tid
     a.reference_start = pos
     a.mapping_quality = mapq
-    a.cigarstring = cigar
-    qlen = sum(n for op, n in a.cigartuples if op in (0, 1, 4, 7, 8))
+    if cigar is None:   # unmapped
+        qlen = RL
+    else:
+        a.cigarstring = cigar
+        qlen = sum(n for op, n in a.cigartuples if op in (0, 1, 4, 7, 8))
     a.next_reference_id = mate_tid
     a.next_reference_start = pos if mate_pos is None else mate_pos
     a.query_sequence = seq if seq is not None else ("ACGT" * qlen)[:qlen]
@@ -83,6 +86,7 @@ def _store(tmp_path, ev):
 
 
 P, R1, REV, MREV = 0x1, 0x40, 0x10, 0x20
+UNMAPPED, MATE_UNMAPPED, SECONDARY, QCFAIL, DUP, SUPPL = 0x4, 0x8, 0x100, 0x200, 0x400, 0x800
 
 
 def test_discordant_pairs_keep_both_strands(tmp_path):
@@ -138,3 +142,34 @@ def test_strand_same_on_cram(tmp_path, fmt):
         pysam.index(path)
     ev = scan_contig(path, fa, "chr1", CONTIGS["chr1"], INSERT, ExtractConfig())
     assert ev.pe["strand"].tolist() == [3]
+
+
+def test_one_end_anchored_reads(tmp_path):
+    """oea/: a mapped read whose mate is unmapped, with its strand and MAPQ,
+    under the filters of the discordant pairs (primary, not duplicate, not
+    QC-fail, MAPQ >= min_mapq_evidence); its unmapped mate is no evidence."""
+    oea = P | R1 | MATE_UNMAPPED
+
+    def build(h):
+        return [
+            _read(h, 1000, flag=oea),                                  # kept, +
+            _read(h, 1000, cigar=None, flag=P | UNMAPPED, mapq=0),     # its unmapped mate
+            _read(h, 1500, flag=oea | REV, mapq=30),                   # kept, -
+            _read(h, 2000, flag=oea, mapq=9),                          # MAPQ < 10
+            _read(h, 2100, flag=oea | DUP),
+            _read(h, 2200, flag=oea | SECONDARY),
+            _read(h, 2300, flag=oea | SUPPL),
+            _read(h, 2400, flag=oea | QCFAIL),
+            _read(h, 2500, flag=MATE_UNMAPPED),                        # not paired
+            _read(h, 2600, flag=P | R1 | MREV, mate_pos=2900),         # concordant pair
+        ]
+
+    ev = _scan(tmp_path, build)
+    assert ev.oea["pos"].tolist() == [1000, 1500]
+    assert ev.oea["strand"].tolist() == [0, 1]
+    assert ev.oea["mapq"].tolist() == [60, 30]
+    assert len(ev.pe["pos1"]) == 0          # nothing else moved
+    st = _store(tmp_path, ev)
+    got = st.oea("chr1", 1200, 20_000)
+    assert got["pos"].tolist() == [1500] and got["strand"].dtype == np.uint8
+    assert st.oea("chr2", 0, 10_000) is None    # never written: absent, not empty
