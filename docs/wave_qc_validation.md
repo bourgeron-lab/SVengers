@@ -44,7 +44,7 @@ Reproduce: `scratch validate_wave.py` (session), dataset_paper stores +
 
 ## Update 2026-09-25: threshold lowered to 0.128 (Youden)
 
-The de novo safeguard (report.py) let through two wavy-genome samples at
+The de novo safeguard (report/denovo.py) let through two wavy-genome samples at
 0.139 and 0.140 (SMP-06/X), below the p95 threshold of 0.145, with the same
 profile as a confirmed case (SMP-05, 0.178) — globally unreliable
 genotyping, thousands of false "de novo" calls in their child despite all
