@@ -26,6 +26,10 @@ class ExtractConfig:
     min_cigar_sv: int = 30           # CIGAR deletion (D) ops >= this are junction evidence
     cigar_merge_gap: int = 30        # D ops closer than this within one read are summed
     min_cigar_ins: int = 20          # CIGAR insertion (I) ops >= this are recorded (cig_ins/)
+    # decode the CRAM aux tags for the mates' MAPQ (MQ -> pe/mate_mapq) and the
+    # supplementary alignments of clipped reads (SA -> sa/): +20% CRAM decoding,
+    # +10% scan time on a bwa-mem2 + samblaster CRAM; off, the store lacks both
+    aux_evidence: bool = False
     insert_bin_size: int = 100       # bin size of the local insert-size track
     insert_fit_pairs: int = 1_000_000  # proper pairs used to fit the insert-size model
     insert_z_discordant: float = 4.0   # |insert - mu| > z*sigma => discordant

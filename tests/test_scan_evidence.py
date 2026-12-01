@@ -232,6 +232,63 @@ def test_net_length_can_be_negative(tmp_path):
     assert len(ev.cig_ins_seq) == 0
 
 
+def _aux_reads(h):
+    """Three discordant pairs, and unpaired clipped reads with SA tags."""
+    sa1 = "chr2,501,-,30M70S,40,0;chr1,9001,+,30M70S,20,1;"
+    return [
+        _read(h, 1000, flag=P | R1 | MREV, mate_pos=3000, tags=[("MQ", 37)]),   # DEL pair
+        _read(h, 2000, flag=P | R1 | REV, mate_pos=2300),                     # DUP, no MQ
+        _read(h, 9000, flag=P | R1, mate_tid=1, mate_pos=500, tags=[("MQ", 0)]),
+        _read(h, 4000, "30S70M", flag=0, tags=[("SA", sa1)]),                 # left clip
+        _read(h, 5000, "60M40S", flag=0, tags=[("SA", "chr1,12001,+,60S40M,60,1;")]),
+        _read(h, 6000, "20S50M30S", flag=0, tags=[("SA", "chr2,11,+,70S30M,3,0;")]),  # right is longer
+        _read(h, 7000, "25S50M25S", flag=0, tags=[("SA", "chrUn,11,-,75S25M,9,0;")]),  # tie: left
+        _read(h, 8000, "10S90M", flag=0, tags=[("SA", "chr2,11,+,10M90S,60,0;")]),   # clip < 15
+        _read(h, 8500, "30S70M", flag=0),                                            # no SA
+        _read(h, 8700, "30S70M", flag=SUPPL, tags=[("SA", "chr2,11,+,30M70S,60,0;")]),
+    ]
+
+
+def test_aux_evidence_is_off_by_default(tmp_path):
+    """Without extract.aux_evidence the tags are not decoded: no mate MAPQ,
+    no sa/ (absent from the store, not empty)."""
+    ev = _scan(tmp_path, _aux_reads)
+    assert "mate_mapq" not in ev.pe and ev.sa is None
+    st = _store(tmp_path, ev)
+    assert "mate_mapq" not in st.pe("chr1", 0, 20_000, extra=True)
+    assert st.sa("chr1", 0, 20_000) is None
+
+
+@pytest.mark.parametrize("fmt", ["bam", "cram"])
+def test_aux_evidence_mate_mapq_and_supplementary(tmp_path, fmt):
+    """extract.aux_evidence: pe/mate_mapq from the MQ tag (255 when absent);
+    sa/ holds, per primary read with an SA tag and a soft clip >= 15 bp, the
+    longer clip's side and junction position (as in sr/; left on a tie) and
+    the first SA alignment: contig index (-1 unknown), 0-based position,
+    strand (1 = '-'), MAPQ. Same arrays from a CRAM."""
+    fa = _fasta(tmp_path)
+    path = _bam(tmp_path, _aux_reads)
+    if fmt == "cram":
+        cram = str(tmp_path / "reads.cram")
+        pysam.view("-C", "-T", fa, "-o", cram, path, catch_stdout=False)
+        pysam.index(cram)
+        path = cram
+    ev = scan_contig(path, fa, "chr1", CONTIGS["chr1"], INSERT, ExtractConfig(aux_evidence=True))
+    assert ev.pe["pos1"].tolist() == [1000, 2000, 9000]
+    assert ev.pe["mate_mapq"].tolist() == [37, 255, 0]
+    assert ev.sa["pos"].tolist() == [4000, 5060, 6050, 7000]
+    assert ev.sa["side"].tolist() == [0, 1, 1, 0]
+    assert ev.sa["sa_tid"].tolist() == [1, 0, 1, -1]
+    assert ev.sa["sa_pos"].tolist() == [500, 12000, 10, 10]
+    assert ev.sa["sa_strand"].tolist() == [1, 0, 0, 1]
+    assert ev.sa["sa_mapq"].tolist() == [40, 60, 3, 9]
+
+    st = _store(tmp_path, ev)
+    assert st.pe("chr1", 0, 20_000, extra=True)["mate_mapq"].tolist() == [37, 255, 0]
+    sa = st.sa("chr1", 5000, 6999)
+    assert sa["pos"].tolist() == [5060, 6050] and sa["sa_tid"].dtype == np.int32
+
+
 def test_store_completion_flag(tmp_path, caplog):
     """A store is complete once its call's last step marks it; readers warn
     (once per store), never fail, on one that is not marked, or that predates

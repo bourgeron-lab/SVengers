@@ -47,7 +47,10 @@ SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7"}
 PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3
 # pe/strand bits (schema 0.8): the recorded read (pos1) is reverse / its mate is
 PE_STRAND_REVERSE, PE_STRAND_MATE_REVERSE = 1, 2
-PE_OPTIONAL = ("strand",)       # pe arrays a store may lack (absent before 0.8)
+# pe arrays a store may lack: absent before 0.8; mate_mapq with extract.aux_evidence only
+PE_OPTIONAL = ("strand", "mate_mapq")
+MATE_MAPQ_ABSENT = 255          # pe/mate_mapq of a read without an MQ tag
+SA_FIELDS = ("pos", "side", "sa_tid", "sa_pos", "sa_strand", "sa_mapq")
 CIG_OPTIONAL = ("end", "net")   # cig arrays a store may lack (absent before 0.8)
 SR_LEFT_CLIP, SR_RIGHT_CLIP = 0, 1
 
@@ -206,10 +209,12 @@ class EvidenceStoreWriter:
         orient: np.ndarray,
         mapq: np.ndarray,
         strand: np.ndarray | None = None,
+        mate_mapq: np.ndarray | None = None,
     ) -> None:
-        """``strand`` (schema 0.8, optional): bit 0 the recorded read is
-        reverse, bit 1 its mate is; not written when None (a re-call from an
-        older store)."""
+        """Schema 0.8, optional (not written when None: a re-call from an
+        older store, or a scan without extract.aux_evidence): ``strand``, bit
+        0 the recorded read is reverse, bit 1 its mate is; ``mate_mapq``, the
+        MQ tag, 255 when absent."""
         order = np.argsort(pos1, kind="stable")
         g = self._contig(contig).create_group("pe")
         _create_array(g, "pos1", pos1[order].astype(np.uint32), _EVENT_CHUNK)
@@ -219,6 +224,32 @@ class EvidenceStoreWriter:
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
         if strand is not None:
             _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
+        if mate_mapq is not None:
+            _create_array(g, "mate_mapq", mate_mapq[order].astype(np.uint8), _EVENT_CHUNK)
+
+    def write_sa(
+        self,
+        contig: str,
+        pos: np.ndarray,
+        side: np.ndarray,
+        sa_tid: np.ndarray,
+        sa_pos: np.ndarray,
+        sa_strand: np.ndarray,
+        sa_mapq: np.ndarray,
+    ) -> None:
+        """<contig>/sa/ (schema 0.8, extract.aux_evidence): per primary read
+        with an SA tag and a soft clip >= min_clip_len, its clip (``pos``,
+        ``side``: as in sr/, the longer clip) and the first alignment of its
+        SA (contig index, 0-based position, strand 1 = '-', MAPQ). Sorted by
+        pos."""
+        order = np.argsort(pos, kind="stable")
+        g = self._contig(contig).create_group("sa")
+        _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "side", side[order].astype(np.uint8), _EVENT_CHUNK)
+        _create_array(g, "sa_tid", sa_tid[order].astype(np.int32), _EVENT_CHUNK)
+        _create_array(g, "sa_pos", sa_pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "sa_strand", sa_strand[order].astype(np.uint8), _EVENT_CHUNK)
+        _create_array(g, "sa_mapq", sa_mapq[order].astype(np.uint8), _EVENT_CHUNK)
 
     def write_oea(self, contig: str, pos: np.ndarray, strand: np.ndarray,
                   mapq: np.ndarray) -> None:
@@ -432,6 +463,16 @@ class EvidenceStore:
             return None
         sl = self._ranged(g, "pos", start, end)
         return {name: g[name][sl] for name in ("pos", "strand", "mapq")}
+
+    def sa(self, contig: str, start: int, end: int) -> dict[str, np.ndarray] | None:
+        """Supplementary alignments of clipped reads at [start, end), or
+        None when the store has none recorded (before 0.8, or a scan without
+        extract.aux_evidence)."""
+        g = self._optional_group(contig, "sa")
+        if g is None:
+            return None
+        sl = self._ranged(g, "pos", start, end)
+        return {name: g[name][sl] for name in SA_FIELDS}
 
     def ins(self, contig: str) -> dict[str, np.ndarray] | None:
         """Binned insert-size track (sum, n) for the whole contig, or None."""

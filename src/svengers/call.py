@@ -156,6 +156,7 @@ def contig_evidence(src: EvidenceStore, name: str, length: int, with_seq: bool =
             ev.oea = src.oea(name, 0, length + 1)
             ev.cig_ins = src.cig_ins(name, 0, length + 1)
             ev.cig_ins_seq = src.cig_ins_seqs(name, 0, length + 1)
+            ev.sa = src.sa(name, 0, length + 1)
     else:
         ev.pe = {k: np.array([], np.uint32) for k in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
         ev.sr = {k: np.array([], np.uint32) for k in ("pos", "side", "mapq", "cliplen")}

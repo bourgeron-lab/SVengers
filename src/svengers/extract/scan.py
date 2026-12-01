@@ -12,6 +12,10 @@ collecting, per record and with minimal Python work:
   the ++ from the -- pairs PE_INV lumps together, and orients PE_INTER pairs);
 - split reads: soft-clip positions >= min_clip_len with decent clip base
   quality;
+- with extract.aux_evidence only (aux tags decoded, see _REQUIRED_FIELDS):
+  the mate's MAPQ of each discordant pair (MQ tag, pe/mate_mapq) and, for a
+  primary read with an SA tag and a soft clip >= min_clip_len, the first
+  supplementary alignment of its SA (sa/);
 - one-end-anchored reads: a mapped read whose mate is unmapped (position,
   strand, MAPQ), under the same filters as the discordant pairs: primary
   (neither secondary nor supplementary), not duplicate, not QC-fail, MAPQ >=
@@ -68,20 +72,43 @@ _SKIP_ALWAYS = _UNMAPPED | _SECONDARY | _QCFAIL | _DUP
 
 # CRAM decoding: only the fields the scan reads (htslib sam_fields): FLAG,
 # RNAME, POS, MAPQ, CIGAR, RNEXT, PNEXT, TLEN, SEQ (clip sequences, query
-# length) and QUAL (clip base quality). Read names and aux tags are never
-# decoded, nor MD/NM regenerated from the reference. Ignored on BAM.
+# length) and QUAL (clip base quality). Read names are never decoded, nor
+# MD/NM regenerated from the reference. Aux tags (SAM_AUX, 0x800) only with
+# extract.aux_evidence: htslib decodes all of them or none, and on a bwa-mem2
+# + samblaster CRAM (AS XS MC MQ RG, XA/SA on some reads) they cost +20% of
+# the decoding and +10% of this scan, for the MQ of the discordant pairs
+# (0.3% of the reads) and the SA of the clipped ones (0.8%). Ignored on BAM.
 _REQUIRED_FIELDS = (
     0x002 | 0x004 | 0x008 | 0x010 | 0x020 | 0x040 | 0x080 | 0x100 | 0x200 | 0x400
 )
-_CRAM_OPTIONS = [b"decode_md=0", f"required_fields={_REQUIRED_FIELDS:#x}".encode()]
+_SAM_AUX = 0x800
 
 
-def _open_reads(path: str, fasta: str) -> pysam.AlignmentFile:
+def _cram_options(aux: bool = False) -> list[bytes]:
+    fields = _REQUIRED_FIELDS | (_SAM_AUX if aux else 0)
+    return [b"decode_md=0", f"required_fields={fields:#x}".encode()]
+
+
+def _open_reads(path: str, fasta: str, aux: bool = False) -> pysam.AlignmentFile:
     """mode "r" auto-detects BAM vs CRAM; reference_filename and the CRAM
     decoding options are ignored for BAM."""
     return pysam.AlignmentFile(
-        path, "r", reference_filename=fasta, format_options=_CRAM_OPTIONS
+        path, "r", reference_filename=fasta, format_options=_cram_options(aux)
     )
+
+
+def _mate_mapq(rec) -> int:
+    """The mate's MAPQ from the MQ tag (samblaster --addMateTags, Picard,
+    GATK), 255 when absent (255 is also SAM's "unavailable")."""
+    return min(int(rec.get_tag("MQ")), 255) if rec.has_tag("MQ") else 255
+
+
+def _first_sa(sa: str, tids: dict[str, int]) -> tuple[int, int, int, int]:
+    """(contig index, 0-based pos, strand, MAPQ) of the first alignment of
+    an SA tag (``rname,pos,strand,CIGAR,mapQ,NM;...``, pos 1-based); contig
+    index -1 for a name the header lacks, strand 1 for '-'."""
+    rname, pos, strand, _cigar, mapq = sa.split(";", 1)[0].split(",")[:5]
+    return tids.get(rname, -1), int(pos) - 1, int(strand == "-"), min(int(mapq), 255)
 
 
 @dataclass
@@ -97,6 +124,7 @@ class ContigEvidence:
     oea: dict[str, np.ndarray] | None = None   # one-end-anchored reads
     cig_ins: dict[str, np.ndarray] | None = None   # large CIGAR insertions
     cig_ins_seq: PackedSeqs | None = None          # their inserted bases
+    sa: dict[str, np.ndarray] | None = None        # first SA of clipped reads (aux only)
     ins: dict[str, np.ndarray] = field(default_factory=dict)  # binned insert-size track
     n_reads: int = 0
 
@@ -179,6 +207,14 @@ def scan_contig(
     pe_orient = array("B")
     pe_mapq = array("B")
     pe_strand = array("B")      # bit 0: this read reverse, bit 1: mate reverse
+    aux = config.aux_evidence
+    pe_mate_mapq = array("B")   # MQ tag, 255 = absent (aux only)
+    sa_pos = array("I")         # junction position of the clip, as sr/pos
+    sa_side = array("B")
+    sa_tid = array("i")
+    sa_apos = array("I")
+    sa_strand = array("B")
+    sa_mapq = array("B")
     oea_pos = array("I")
     oea_strand = array("B")     # 1 = the mapped read is reverse
     oea_mapq = array("B")
@@ -230,8 +266,9 @@ def scan_contig(
     proper = _PAIRED | _PROPER_PAIR
 
     n_reads = 0
-    with _open_reads(cram, fasta) as af:
+    with _open_reads(cram, fasta, aux) as af:
         tid = af.get_tid(contig)
+        tids = {name: i for i, name in enumerate(af.references)}
         for rec in af.fetch(contig):
             flag = rec.flag
             if flag & _SKIP_ALWAYS:
@@ -339,6 +376,25 @@ def scan_contig(
                         if seq:
                             sr_blob += seq[qlen - lenn :].encode()
                         sr_end.append(len(sr_blob))
+                # supplementary alignment (aux only): one row per primary
+                # read with an SA tag and a soft clip >= min_clip (no base
+                # quality test), keyed by its longer clip (left on a tie):
+                # side and junction position as in sr/
+                if aux:
+                    left = len0 if op0 == 4 else 0
+                    right = lenn if opn == 4 else 0
+                    if max(left, right) >= min_clip and rec.has_tag("SA"):
+                        stid, spos, sstrand, smapq = _first_sa(rec.get_tag("SA"), tids)
+                        if left >= right:
+                            sa_pos.append(pos)
+                            sa_side.append(SR_LEFT_CLIP)
+                        else:
+                            sa_pos.append(rec.reference_end)
+                            sa_side.append(SR_RIGHT_CLIP)
+                        sa_tid.append(stid)
+                        sa_apos.append(spos)
+                        sa_strand.append(sstrand)
+                        sa_mapq.append(smapq)
 
             # ---- local insert-size track (proper pairs, leftmost read)
             if (flag & proper) == proper:
@@ -370,6 +426,8 @@ def scan_contig(
                     pe_orient.append(PE_INTER)
                     pe_mapq.append(mapq)
                     pe_strand.append((flag >> 4) & 3)   # 0x10 -> bit 0, 0x20 -> bit 1
+                    if aux:
+                        pe_mate_mapq.append(_mate_mapq(rec))
                 continue
             if pos > mate_pos or (pos == mate_pos and flag & _REVERSE):
                 continue  # rightmost read of the pair: already recorded
@@ -392,20 +450,35 @@ def scan_contig(
             pe_orient.append(orient)
             pe_mapq.append(mapq)
             pe_strand.append((flag >> 4) & 3)
+            if aux:
+                pe_mate_mapq.append(_mate_mapq(rec))
 
     _flush_depth_buffer()
     _flush_insert_buffer()
+    pe = {
+        "pos1": _np(pe_pos1, np.uint32),
+        "pos2": _np(pe_pos2, np.uint32),
+        "mate_tid": _np(pe_mate_tid, np.int32),
+        "orient": _np(pe_orient, np.uint8),
+        "mapq": _np(pe_mapq, np.uint8),
+        "strand": _np(pe_strand, np.uint8),
+    }
+    sa = None
+    if aux:
+        pe["mate_mapq"] = _np(pe_mate_mapq, np.uint8)
+        sa = {
+            "pos": _np(sa_pos, np.uint32),
+            "side": _np(sa_side, np.uint8),
+            "sa_tid": _np(sa_tid, np.int32),
+            "sa_pos": _np(sa_apos, np.uint32),
+            "sa_strand": _np(sa_strand, np.uint8),
+            "sa_mapq": _np(sa_mapq, np.uint8),
+        }
     return ContigEvidence(
         contig=contig,
         depth=depth_n.astype(np.float32),
-        pe={
-            "pos1": _np(pe_pos1, np.uint32),
-            "pos2": _np(pe_pos2, np.uint32),
-            "mate_tid": _np(pe_mate_tid, np.int32),
-            "orient": _np(pe_orient, np.uint8),
-            "mapq": _np(pe_mapq, np.uint8),
-            "strand": _np(pe_strand, np.uint8),
-        },
+        pe=pe,
+        sa=sa,
         sr={
             "pos": _np(sr_pos, np.uint32),
             "side": _np(sr_side, np.uint8),
@@ -447,6 +520,8 @@ def write_contig_evidence(writer: EvidenceStoreWriter, ev: ContigEvidence) -> No
         writer.write_oea(ev.contig, **ev.oea)
     if ev.cig_ins is not None:
         writer.write_cig_ins(ev.contig, **ev.cig_ins, seqs=ev.cig_ins_seq)
+    if ev.sa is not None:
+        writer.write_sa(ev.contig, **ev.sa)
 
 
 def _scan_worker(args) -> ContigEvidence:
