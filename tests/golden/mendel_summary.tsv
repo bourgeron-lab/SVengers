@@ -1,0 +1,2 @@
+family_id	child	n_genotyped	n_child_carrier	n_denovo	n_violation	violation_rate	transmission_rate	n_denovo_genotype_only	n_denovo_weak
+FAM1	SON	6	5	1	2	0.333	1	0	0

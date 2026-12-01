@@ -1,0 +1,87 @@
+{
+ "aneuploidies": null,
+ "baf_source": "vaf-bedgraph",
+ "bin_size": 1000,
+ "coverage": 30,
+ "depth_mad": 2.965,
+ "depth_source": "bedgraph",
+ "evidence_source": null,
+ "insert_mu": 400,
+ "insert_n_pairs": 188154,
+ "insert_sigma": 40.03,
+ "karyotype": null,
+ "karyotype_note": null,
+ "mean_depth": 30,
+ "ploidy": {
+  "chr1": 2,
+  "chr2": 2,
+  "chrX": 1
+ },
+ "pon_mode": null,
+ "reference_id": "f4c36a07d4b5e260",
+ "sample": "SON",
+ "schema_version": "0.7",
+ "wave_by_contig": {},
+ "wave_score": null,
+ "wave_score_pon": null
+}
+chr1/depth_corr	(900,)	float32	2f5a25591e7b6206
+chr1/depth_raw	(900,)	float32	52d527c131d8b2ad
+chr1/mask	(900,)	bool	fa807c957eafe34b
+chr1/baf/dp	(537,)	uint16	e206d37d6e368977
+chr1/baf/pos	(537,)	uint32	76ae91d9ff6b3aca
+chr1/baf/vaf	(537,)	float32	bdc19aeeca1fa5fc
+chr1/cig/pos	(6,)	uint32	1bd99d2291c954a8
+chr1/cig/svlen	(6,)	uint32	5e597849d9eba936
+chr1/ins/n	(9000,)	uint32	860991a3696ee26e
+chr1/ins/sum	(9000,)	float32	c9dbf92d7ea43651
+chr1/pe/mapq	(48,)	uint8	99c0a79c05cfa0f3
+chr1/pe/mate_tid	(48,)	int32	5d89f056865052bc
+chr1/pe/orient	(48,)	uint8	17b0761f87b081d5
+chr1/pe/pos1	(48,)	uint32	88a94b70f34bd213
+chr1/pe/pos2	(48,)	uint32	be930c2800abe63c
+chr1/sr/cliplen	(42,)	uint16	d6ea23257ba28636
+chr1/sr/mapq	(42,)	uint8	0c43529686ae2cbe
+chr1/sr/pos	(42,)	uint32	0936f840f3f53f7d
+chr1/sr/seq_blob	(1981,)	uint8	8d4bf8ef002bcc9f
+chr1/sr/seq_offset	(43,)	uint64	43f73785c609971e
+chr1/sr/side	(42,)	uint8	ad4aba890ce45a21
+chr2/depth_corr	(700,)	float32	3fcdd15501faa3d3
+chr2/depth_raw	(700,)	float32	05475ee9a5f92db3
+chr2/mask	(700,)	bool	182a1c0c5b24b5c7
+chr2/baf/dp	(430,)	uint16	be0b1f2bcf1812a1
+chr2/baf/pos	(430,)	uint32	78e1b0c2390b0b03
+chr2/baf/vaf	(430,)	float32	9931fa1082ba7b09
+chr2/cig/pos	(0,)	uint32	e3b0c44298fc1c14
+chr2/cig/svlen	(0,)	uint32	e3b0c44298fc1c14
+chr2/ins/n	(7000,)	uint32	cac6a95265c046ce
+chr2/ins/sum	(7000,)	float32	266df8b412f67fd6
+chr2/pe/mapq	(40,)	uint8	9618992a82254396
+chr2/pe/mate_tid	(40,)	int32	34a6fc67125de2a3
+chr2/pe/orient	(40,)	uint8	3d31acf44ae4dc55
+chr2/pe/pos1	(40,)	uint32	5728c97fdd6f83dc
+chr2/pe/pos2	(40,)	uint32	9900e69623223df6
+chr2/sr/cliplen	(45,)	uint16	d79e8260a019fe33
+chr2/sr/mapq	(45,)	uint8	7a7d2527b1737981
+chr2/sr/pos	(45,)	uint32	372554815f2fffed
+chr2/sr/seq_blob	(2078,)	uint8	188bfdaca664fe76
+chr2/sr/seq_offset	(46,)	uint64	e8f9af99097aba12
+chr2/sr/side	(45,)	uint8	9324532be98a8c3d
+chrX/depth_corr	(3400,)	float32	89a72b7623233e0d
+chrX/depth_raw	(3400,)	float32	6038362eb8604fcf
+chrX/mask	(3400,)	bool	ff79690e46aa533f
+chrX/cig/pos	(0,)	uint32	e3b0c44298fc1c14
+chrX/cig/svlen	(0,)	uint32	e3b0c44298fc1c14
+chrX/ins/n	(34000,)	uint32	aa9c2846437a295e
+chrX/ins/sum	(34000,)	float32	7f224b63998bfea3
+chrX/pe/mapq	(5,)	uint8	0100047283230cb0
+chrX/pe/mate_tid	(5,)	int32	cf9f4a4c8e8fa27f
+chrX/pe/orient	(5,)	uint8	8855508aade16ec5
+chrX/pe/pos1	(5,)	uint32	f8e7659216405fe7
+chrX/pe/pos2	(5,)	uint32	4be1d25225829975
+chrX/sr/cliplen	(13,)	uint16	15a8737b79c02537
+chrX/sr/mapq	(13,)	uint8	ad7a0324ee7cf9c9
+chrX/sr/pos	(13,)	uint32	828a730498ce408e
+chrX/sr/seq_blob	(481,)	uint8	4b9d2966ca205bb0
+chrX/sr/seq_offset	(14,)	uint64	6870293a387f85dc
+chrX/sr/side	(13,)	uint8	87b39a9852d3f9b1

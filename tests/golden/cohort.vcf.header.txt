@@ -1,0 +1,48 @@
+##ALT=<ID=DEL,Description="Deletion">
+##ALT=<ID=DUP,Description="Duplication">
+##ALT=<ID=INV,Description="Inversion">
+##FILTER=<ID=CNDiscordant,Description="Copy number of >= 0.5 of the carriers contradicts the SV type">
+##FILTER=<ID=ChrYNoDepth,Description="chrY outside the PARs: shorter than one depth bin, or the copy number of fewer than half of the carriers supports the SV type (junction-only call in the Y repeats)">
+##FILTER=<ID=CohortArtifact,Description="High-frequency or genotype-discordant recurrent locus">
+##FILTER=<ID=CommonRef,Description="Matching site carried by >= 0.5 of the reference cohort (--known-sites)">
+##FILTER=<ID=DeNovoExcess,Description=">= 3 carrier children with both parents 0/0 and no depth support, >= 0.5 of the carrier children (DN_NODEPTH)">
+##FILTER=<ID=HighCarrierFrac,Description="Carried by >= 0.85 of the genotyped samples (reference/mappability artifact)">
+##FILTER=<ID=LowTransmission,Description="Transmitted to < 0.2 of the children of a heterozygous x 0/0 couple, over >= 10 such trios (TR_OPP, TR_RATE)">
+##FILTER=<ID=PASS,Description="All filters passed">
+##FORMAT=<ID=CN,Number=1,Type=Integer,Description="Integer copy number">
+##FORMAT=<ID=FT,Number=1,Type=String,Description="WeakSupport: non-reference genotype >= 1000 bp with no discordant pair and a copy ratio that does not show the SV type (DEL RD > 0.75, > 0.62 from 10000 bp; DUP RD < 1.25; at a DUP site < 100000 bp with JUNC_FRAC >= 0.5: fewer than 2 discordant pairs, any copy ratio); read as missing by the trio tools">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype quality">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=PE,Number=1,Type=Integer,Description="Discordant pairs">
+##FORMAT=<ID=RD,Number=1,Type=Float,Description="Mean copy ratio">
+##FORMAT=<ID=RQ,Number=1,Type=Integer,Description="Reference quality: phred of the event being present, from the likelihood alone (flat genotype prior); the de novo check reads a parent's 0/0 at min(GQ, RQ)">
+##FORMAT=<ID=SR,Number=1,Type=Integer,Description="Split reads">
+##INFO=<ID=AC,Number=A,Type=Integer,Description="Alternate allele count">
+##INFO=<ID=AF,Number=A,Type=Float,Description="Alternate allele frequency">
+##INFO=<ID=AN,Number=1,Type=Integer,Description="Total genotyped alleles">
+##INFO=<ID=CARRIER_FRAC,Number=1,Type=Float,Description="Fraction of genotyped samples carrying the variant">
+##INFO=<ID=CN_DISC,Number=1,Type=Float,Description="Fraction of carriers whose copy number contradicts SVTYPE (DUP with CN<=1, DEL with CN>=3)">
+##INFO=<ID=DN_FRAC,Number=1,Type=Float,Description="DN_TRIO over the carrier children of the trios">
+##INFO=<ID=DN_NODEPTH,Number=1,Type=Integer,Description="DN_TRIO children whose RD does not support the SV type (DEL RD > 0.75, DUP RD < 1.25)">
+##INFO=<ID=DN_TRIO,Number=1,Type=Integer,Description="Carrier children (trio GQ >= 20) whose parents are both 0/0 (autosomes)">
+##INFO=<ID=END,Number=1,Type=Integer,Description="End position">
+##INFO=<ID=GTR_DISC,Number=1,Type=Float,Description="Absolute discordance between nominating-sample count and re-genotyped carriers (only the 'fewer carriers than nominations' direction is flagged)">
+##INFO=<ID=HWE_P,Number=1,Type=Float,Description="Founder Hardy-Weinberg exact p-value">
+##INFO=<ID=JUNC_FRAC,Number=1,Type=Float,Description="Fraction of members with junction evidence (SOURCE BOTH or JUNCTION)">
+##INFO=<ID=NCARRIER,Number=1,Type=Integer,Description="Samples carrying the variant after re-genotyping">
+##INFO=<ID=NMEMBERS,Number=1,Type=Integer,Description="Number of clustered per-sample calls">
+##INFO=<ID=NS,Number=1,Type=Integer,Description="Samples with a genotype">
+##INFO=<ID=NSAMPLES,Number=1,Type=Integer,Description="Number of distinct carrier samples">
+##INFO=<ID=PRECISE_FRAC,Number=1,Type=Float,Description="Fraction of members with precise breakpoints">
+##INFO=<ID=REF_AF,Number=1,Type=Float,Description="Allele frequency of the matching site in the reference cohort (--known-sites)">
+##INFO=<ID=REF_ARTIFACT,Number=0,Type=Flag,Description="CohortArtifact taken from the matching reference site (common site, --known-sites)">
+##INFO=<ID=REF_CARRIER_FRAC,Number=1,Type=Float,Description="Carrier fraction of the matching site in the reference cohort">
+##INFO=<ID=REF_FILTER,Number=1,Type=String,Description="FILTER of the matching site in the reference cohort, '|'-separated">
+##INFO=<ID=RESCUE,Number=1,Type=String,Description="Site discovery mode when no member passed the single-sample filter (RECURRENT: rescued by cross-sample recurrence of sub-threshold calls)">
+##INFO=<ID=SPREAD,Number=1,Type=Integer,Description="Breakpoint spread among members (bp)">
+##INFO=<ID=SQMAX,Number=1,Type=Float,Description="Highest per-sample SQ among the clustered calls">
+##INFO=<ID=SQMEAN,Number=1,Type=Float,Description="Mean of the per-sample best SQ among carriers">
+##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Signed length">
+##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">
+##INFO=<ID=TR_OPP,Number=1,Type=Integer,Description="Trios (GQ >= 20) with one heterozygous parent and the other 0/0 (autosomes)">
+##INFO=<ID=TR_RATE,Number=1,Type=Float,Description="Fraction of the TR_OPP trios whose child carries the variant">
