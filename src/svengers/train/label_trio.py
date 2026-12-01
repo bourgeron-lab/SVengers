@@ -39,6 +39,9 @@ _ARTEFACT_FLAGS = ("CohortArtifact", "HighCarrierFrac", "CNDiscordant")
 def _load_parent_sites(gt_tsv: str | Path, min_gq: int) -> dict[tuple[str, str], list]:
     """{(contig, svtype): sorted [(start, end, carrier, confident_ref)]}."""
     out: dict[tuple[str, str], list] = {}
+    if str(gt_tsv).endswith(".npz"):
+        raise ValueError(f"{gt_tsv}: label-trio reads text genotype tables "
+                         "(`svengers genotype --out <parent>.gt.tsv`)")
     with open(gt_tsv) as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
             gt, gq = r["gt"], int(r["gq"] or 0)

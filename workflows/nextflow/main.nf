@@ -163,7 +163,7 @@ workflow {
     if ('cohort' in steps) {
         SVENGERS_COHORT_FILTER(
             sites,
-            genotype_tables.map { sample, tsv -> tsv }.collect(),
+            genotype_tables.map { sample, table -> table }.collect(),
         )
     }
 

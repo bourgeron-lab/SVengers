@@ -1064,7 +1064,7 @@ def labels(
 def label_trio(
     features: Path = typer.Argument(..., help="Feature TSV of the truth-less (wavy) child"),
     parent_gt: list[Path] = typer.Option(
-        ..., help="Parent genotype TSVs from `svengers genotype` (repeat for both parents)"
+        ..., help="Parent genotype text tables from `svengers genotype --out <parent>.gt.tsv` (repeat for both parents)"
     ),
     out: Path = typer.Option(..., help="Output labeled feature TSV"),
     min_gq: int = typer.Option(20, help="Parental GQ required for carrier/confident-ref"),
