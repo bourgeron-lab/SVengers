@@ -331,6 +331,8 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
 
 _COUNT_KEYS = ("sites", "artifact", "ref_artifact", "high_carrier", "cn_discordant",
                "common_ref", "chry_no_depth", "low_transmission", "denovo_excess", "pass")
+# FORMAT text is rendered this many records at a time (a bounded buffer)
+_RENDER_ROWS = 64
 # genotype arrays per block and worker: ~13 bytes a sample and site with
 # the FORMAT buffers
 BLOCK_BYTES = 96_000_000
@@ -377,9 +379,15 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     or plain text, no header); returns the FILTER counts.
 
     The genotype rows of the block are read from the memory-mapped tables
-    (the parent holds no samples x sites array)."""
+    (the parent holds no samples x sites array). The site columns (CHROM to
+    INFO) are written by pysam from a header without samples, the sample
+    columns by fmtcols for the whole block: the same text as setting each
+    sample's FORMAT fields on a pysam record, which cost ~6 ms a record at
+    2,670 samples."""
     import numpy as np
     from pysam.libcbgzf import BGZFile
+
+    from .fmtcols import FT_MISSING, FT_PASS, FT_WEAK, BlockFormatter
 
     i0, i1, part = task
     sh = _SHARED
@@ -393,8 +401,8 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     known_artifacts = sh.get("known_artifacts", True)
     trio = {**TRIO_DEFAULTS, **sh.get("trio", {})}
     tc, tf, tm = sh.get("trio_idx", (np.zeros(0, int),) * 3)
-    header = _cohort_header(
-        sh["sites_vcf"], samples, carrier_frac_max, cn_discordant_frac,
+    header = _cohort_header(   # no samples: CHROM..INFO only
+        sh["sites_vcf"], [], carrier_frac_max, cn_discordant_frac,
         known_common_frac, trio,
     )
     known = _KnownSites(sh["known_sites"]) if sh["known_sites"] else None
@@ -402,11 +410,11 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     n_rec = i1 - i0
     blk = _block_columns(sh["tables"], i0, i1)
     b_nalt, b_cn, b_gq, b_rd, b_pe = blk["nalt"], blk["cn"], blk["gq"], blk["rd"], blk["pe"]
-    b_sr, b_rq = blk["sr"], blk["rq"]
-    gt_of_nalt = {0: (0, 0), 1: (0, 1), 2: (1, 1)}
-    fo = BGZFile(part, "wb") if part.endswith(".gz") else open(part, "wb")
+    ft = np.full(b_nalt.shape, FT_MISSING, dtype=np.int8)
+    has_ft = np.zeros(n_rec, dtype=bool)
+    site_text: list[str] = []
     offsets = sh.get("offsets")
-    with pysam.VariantFile(str(sh["sites_vcf"])) as sites, fo:
+    with pysam.VariantFile(str(sh["sites_vcf"])) as sites:
         spec = spec_coords(sites.header)
         has_junc_frac = "JUNC_FRAC" in sites.header.info   # sites merged before v2.2: absent
         offset = int(offsets[i0]) if offsets is not None and n_rec else None
@@ -433,24 +441,9 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                                                   junc_frac=rec.info.get("JUNC_FRAC") if has_junc_frac else None)
             # FT on every sample of a record that has one (a string FORMAT left
             # unset next to set ones reads back as padding bytes)
-            any_weak = bool(weak.any())
-            for s_i, s in enumerate(samples):
-                fmt = new.samples[s]
-                if any_weak:
-                    fmt["FT"] = "WeakSupport" if weak[s_i] else ("PASS" if called[s_i] else ".")
-                if not called[s_i]:
-                    fmt["GT"] = (None, None)
-                    continue
-                fmt["GT"] = gt_of_nalt[int(col_nalt[s_i])]
-                fmt["GQ"] = int(col_gq[s_i])
-                if col_cn[s_i] >= 0:
-                    fmt["CN"] = int(col_cn[s_i])
-                if not np.isnan(col_rd[s_i]):
-                    fmt["RD"] = float(col_rd[s_i])
-                fmt["PE"] = int(b_pe[j, s_i])
-                fmt["SR"] = int(b_sr[j, s_i])
-                if b_rq[j, s_i] >= 0:
-                    fmt["RQ"] = int(b_rq[j, s_i])
+            if weak.any():
+                has_ft[j] = True
+                ft[j] = np.where(weak, FT_WEAK, np.where(called, FT_PASS, FT_MISSING))
 
             ns = int(called.sum())
             an = 2 * ns
@@ -575,10 +568,29 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             counts["low_transmission"] += "LowTransmission" in tags
             counts["denovo_excess"] += "DeNovoExcess" in tags
             counts["pass"] += not tags
-            # str(record) is the line VariantFile.write would emit
-            fo.write(str(new).encode())
+            # CHROM..INFO as VariantFile.write would emit them
+            site_text.append(str(new).rstrip("\n"))
     if known is not None:
         known.vcf.close()
+
+    fmt = BlockFormatter(b_nalt, b_gq, b_cn, b_rd, b_pe, blk["sr"], blk["rq"], ft, has_ft)
+    fo = BGZFile(part, "wb") if part.endswith(".gz") else open(part, "wb")
+    with fo:
+        for r0 in range(0, n_rec, _RENDER_ROWS):
+            r1 = min(r0 + _RENDER_ROWS, n_rec)
+            data, ends = fmt.samples(r0, r1)
+            mv = memoryview(data)
+            out = bytearray()
+            prev = 0
+            for j in range(r0, r1):
+                end = int(ends[j - r0])
+                out += site_text[j].encode()
+                out += b"\t"
+                out += fmt.keys(j).encode()
+                out += mv[prev:end]
+                out += b"\n"
+                prev = end
+            fo.write(bytes(out))
     return counts
 
 
@@ -625,6 +637,7 @@ def run_cohort_filter(
     import numpy as np
 
     from ..parallel import concat_bgzf, concat_text, pmap
+    from .fmtcols import warm_up
     from .gtable import SiteList, is_binary, open_table
 
     paths = [str(p) for p in genotype_tsvs]
@@ -703,6 +716,7 @@ def run_cohort_filter(
             known_artifacts=known_artifacts,
             trio={**TRIO_DEFAULTS, **(trio or {})}, trio_idx=trio_idx,
         )
+        warm_up()   # numba kernels compiled (or loaded) once, before the fork
 
         rows = block_rows(len(samples), n_sites, jobs)
         bounds = list(range(0, n_sites, rows)) + [n_sites] if n_sites else [0, 0]

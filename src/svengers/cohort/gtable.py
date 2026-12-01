@@ -211,16 +211,32 @@ def _stored_members(path: str) -> dict[str, tuple[np.dtype, tuple, int]]:
                 raise ValueError(f"{path}: bad zip member header ({info.filename})")
             name_len, extra_len = struct.unpack("<HH", local[26:30])
             fh.seek(info.header_offset + 30 + name_len + extra_len)
-            version = np.lib.format.read_magic(fh)
-            if version == (1, 0):
-                shape, fortran, dtype = np.lib.format.read_array_header_1_0(fh)
+            pre = fh.read(10)
+            if pre[:6] != b"\x93NUMPY":
+                raise ValueError(f"{path}: {info.filename} is not a .npy member")
+            if pre[6] == 1:
+                hlen = struct.unpack("<H", pre[8:10])[0]
             else:
-                shape, fortran, dtype = np.lib.format.read_array_header_2_0(fh)
+                hlen = struct.unpack("<I", pre[8:10] + fh.read(2))[0]
+            raw = fh.read(hlen)
+            # the header dict parsed once per distinct text (thousands of
+            # tables of one cohort share their 18 headers)
+            parsed = _HEADERS.get(raw)
+            if parsed is None:
+                fh.seek(-(hlen + (10 if pre[6] == 1 else 12)), 1)
+                version = np.lib.format.read_magic(fh)
+                parsed = (np.lib.format.read_array_header_1_0(fh) if version == (1, 0)
+                          else np.lib.format.read_array_header_2_0(fh))
+                _HEADERS[raw] = parsed
+            shape, fortran, dtype = parsed
             if fortran and len(shape) > 1:
                 raise ValueError(f"{path}: Fortran-ordered member {info.filename}")
             name = info.filename[:-4] if info.filename.endswith(".npy") else info.filename
             out[name] = (dtype, shape, fh.tell())
     return out
+
+
+_HEADERS: dict[bytes, tuple] = {}
 
 
 def tsv_to_table(tsv: str | Path, out: str | Path, site_idx: dict[str, int], n_sites: int,

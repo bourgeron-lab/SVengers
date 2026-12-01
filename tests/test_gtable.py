@@ -179,6 +179,82 @@ def test_binary_and_text_tables_give_the_same_cohort_vcf(tmp_path, jobs):
     assert sum(r.info["NS"] > 0 for r in vcf if r.contig == "chrX") == 15
 
 
+def _pysam_samples(nalt, gq, cn, rd, pe, sr, rq, ft, has_ft):
+    """The sample columns as cohort-filter wrote them through pysam (v2.8)."""
+    n_rec, n_s = nalt.shape
+    h = pysam.VariantHeader()
+    h.contigs.add("c", length=10)
+    for line in (("GT", "1", "String", "x"), ("GQ", "1", "Integer", "x"),
+                 ("RQ", "1", "Integer", "x"), ("CN", "1", "Integer", "x"),
+                 ("RD", "1", "Float", "x"), ("PE", "1", "Integer", "x"),
+                 ("SR", "1", "Integer", "x"), ("FT", "1", "String", "x")):
+        h.formats.add(*line)
+    for s in range(n_s):
+        h.add_sample(f"s{s}")
+    gt_of = {0: (0, 0), 1: (0, 1), 2: (1, 1)}
+    lines = []
+    for j in range(n_rec):
+        r = h.new_record(contig="c", start=0, stop=1, alleles=("N", "<DEL>"))
+        for s in range(n_s):
+            f = r.samples[s]
+            if has_ft[j]:
+                f["FT"] = ("." if ft[j, s] == 0 else "PASS" if ft[j, s] == 1 else "WeakSupport")
+            if nalt[j, s] < 0:
+                f["GT"] = (None, None)
+                continue
+            f["GT"] = gt_of[int(nalt[j, s])]
+            f["GQ"] = int(gq[j, s])
+            if cn[j, s] >= 0:
+                f["CN"] = int(cn[j, s])
+            if not np.isnan(rd[j, s]):
+                f["RD"] = float(rd[j, s])
+            f["PE"] = int(pe[j, s])
+            f["SR"] = int(sr[j, s])
+            if rq[j, s] >= 0:
+                f["RQ"] = int(rq[j, s])
+        cols = str(r).rstrip("\n").split("\t")
+        lines.append("\t".join(cols[8:]))
+    return lines
+
+
+def test_column_wise_format_matches_pysam():
+    from svengers.cohort.fmtcols import BlockFormatter
+
+    rng = np.random.default_rng(0)
+    n_rec, n_s = 300, 23
+    nalt = rng.choice([-1, 0, 0, 0, 1, 2], size=(n_rec, n_s)).astype(np.int8)
+    nalt[:20] = -1                     # records without a call
+    nalt[20:40, :5] = -1               # first samples not called
+    gq = rng.integers(0, 100, (n_rec, n_s)).astype(np.int8)
+    cn = rng.choice([-1, 0, 1, 2, 3, 127], size=(n_rec, n_s)).astype(np.int8)
+    cn[40:60, :8] = -1                 # CN first set after RD/PE/SR
+    rd = np.round(rng.uniform(0, 3, (n_rec, n_s)), 4).astype(np.float32)
+    rd[rng.random((n_rec, n_s)) < 0.2] = np.nan
+    rd[60:80, :10] = np.nan            # RD after the others
+    rd[80:85] = np.float32(1e-5)
+    rd[85:90] = np.float32(2.5e6)      # outside kputd's fast range
+    rd[90:95] = np.float32(0.0)
+    rd[95:97] = np.float32(-0.0)
+    rd[97:99] = np.float32(0.12345)   # off the 4-decimal grid
+    pe = rng.choice([0, 1, 65535], size=(n_rec, n_s)).astype(np.uint16)
+    sr = rng.integers(0, 1000, (n_rec, n_s)).astype(np.uint16)
+    rq = rng.choice([-1, 0, 99], size=(n_rec, n_s)).astype(np.int8)
+    rq[100:120, :6] = -1               # RQ last
+    has_ft = rng.random(n_rec) < 0.3
+    ft = rng.integers(0, 3, (n_rec, n_s)).astype(np.int8)
+    expected = _pysam_samples(nalt, gq, cn, rd, pe, sr, rq, ft, has_ft)
+    f = BlockFormatter(nalt, gq, cn, rd, pe, sr, rq, ft, has_ft)
+    got = []
+    for r0 in range(0, n_rec, 64):
+        r1 = min(r0 + 64, n_rec)
+        data, ends = f.samples(r0, r1)
+        prev = 0
+        for j in range(r0, r1):
+            got.append(f.keys(j) + bytes(data[prev:ends[j - r0]]).decode())
+            prev = ends[j - r0]
+    assert got == expected
+
+
 def test_read_own_sites_regex_is_literal(tmp_path):
     p = tmp_path / "m.tsv.gz"
     with gzip.open(p, "wt") as fh:
