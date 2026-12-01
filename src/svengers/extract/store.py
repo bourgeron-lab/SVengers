@@ -45,6 +45,7 @@ PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3
 # pe/strand bits (schema 0.8): the recorded read (pos1) is reverse / its mate is
 PE_STRAND_REVERSE, PE_STRAND_MATE_REVERSE = 1, 2
 PE_OPTIONAL = ("strand",)       # pe arrays a store may lack (absent before 0.8)
+CIG_OPTIONAL = ("end", "net")   # cig arrays a store may lack (absent before 0.8)
 SR_LEFT_CLIP, SR_RIGHT_CLIP = 0, 1
 
 _DEPTH_CHUNK = 262_144   # bins per chunk (~26 Mb of genome at 100 bp bins)
@@ -128,6 +129,18 @@ def write_baf_group(contig_group: zarr.Group, pos: np.ndarray, vaf: np.ndarray,
     _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
     _create_array(g, "vaf", vaf[order].astype(np.float32), _EVENT_CHUNK)
     _create_array(g, "dp", dp[order].astype(np.uint16), _EVENT_CHUNK)
+
+
+def _write_seqs(group: zarr.Group, seqs: list[bytes] | PackedSeqs | None,
+                order: np.ndarray) -> None:
+    """seq_offset/seq_blob of a table's sequences, in the table's sorted
+    order (nothing when there are none, or not one per row)."""
+    if seqs is not None and len(seqs) == len(order):
+        if not isinstance(seqs, PackedSeqs):
+            seqs = PackedSeqs.from_list(seqs)
+        ordered = seqs.take(order)
+        _create_array(group, "seq_offset", ordered.offsets, _EVENT_CHUNK)
+        _create_array(group, "seq_blob", ordered.blob, _EVENT_CHUNK * 8)
 
 
 class EvidenceStoreWriter:
@@ -217,11 +230,35 @@ class EvidenceStoreWriter:
         _create_array(g, "sum", sum.astype(np.float32), _DEPTH_CHUNK)
         _create_array(g, "n", n.astype(np.uint32), _DEPTH_CHUNK)
 
-    def write_cig(self, contig: str, pos: np.ndarray, svlen: np.ndarray) -> None:
+    def write_cig(self, contig: str, pos: np.ndarray, svlen: np.ndarray,
+                  end: np.ndarray | None = None, net: np.ndarray | None = None) -> None:
+        """Merged CIGAR deletion runs: start and sum of D (``svlen``);
+        ``end`` (reference end) and ``net`` (D minus the I inside the run),
+        schema 0.8, written when given."""
         order = np.argsort(pos, kind="stable")
         g = self._contig(contig).create_group("cig")
         _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
         _create_array(g, "svlen", svlen[order].astype(np.uint32), _EVENT_CHUNK)
+        if end is not None:
+            _create_array(g, "end", end[order].astype(np.uint32), _EVENT_CHUNK)
+        if net is not None:
+            _create_array(g, "net", net[order].astype(np.int32), _EVENT_CHUNK)
+
+    def write_cig_ins(
+        self,
+        contig: str,
+        pos: np.ndarray,
+        len: np.ndarray,  # noqa: A002 (the array's name)
+        seqs: list[bytes] | PackedSeqs | None = None,
+    ) -> None:
+        """<contig>/cig_ins/{pos,len,seq_offset,seq_blob} (schema 0.8):
+        large CIGAR insertions and their inserted bases, sorted by position
+        (packed as the clip sequences of sr/)."""
+        order = np.argsort(pos, kind="stable")
+        g = self._contig(contig).create_group("cig_ins")
+        _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "len", len[order].astype(np.uint32), _EVENT_CHUNK)
+        _write_seqs(g, seqs, order)
 
     def write_sr(
         self,
@@ -238,12 +275,7 @@ class EvidenceStoreWriter:
         _create_array(g, "side", side[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "cliplen", cliplen[order].astype(np.uint16), _EVENT_CHUNK)
-        if seqs is not None and len(seqs) == len(pos):
-            if not isinstance(seqs, PackedSeqs):
-                seqs = PackedSeqs.from_list(seqs)
-            ordered = seqs.take(order)
-            _create_array(g, "seq_offset", ordered.offsets, _EVENT_CHUNK)
-            _create_array(g, "seq_blob", ordered.blob, _EVENT_CHUNK * 8)
+        _write_seqs(g, seqs, order)
 
 
 class EvidenceStore:
@@ -374,15 +406,36 @@ class EvidenceStore:
             return None
         return {"sum": g["sum"][:], "n": g["n"][:]}
 
-    def cig(self, contig: str, start: int, end: int) -> dict[str, np.ndarray]:
-        """Large CIGAR deletions whose start falls in [start, end)."""
+    def cig(self, contig: str, start: int, end: int,
+            extra: bool = False) -> dict[str, np.ndarray]:
+        """Large CIGAR deletions whose start falls in [start, end).
+        ``extra``: ``end`` and ``net`` too (schema 0.8), when the store has them."""
         g = self.root[contig]
         try:
             cig = g["cig"]
         except KeyError:  # schema <= 0.2 store
             return {"pos": np.array([], np.uint32), "svlen": np.array([], np.uint32)}
         sl = self._ranged(cig, "pos", start, end)
-        return {name: cig[name][sl] for name in ("pos", "svlen")}
+        names = ["pos", "svlen"]
+        if extra:
+            names += [k for k in CIG_OPTIONAL if k in cig]
+        return {name: cig[name][sl] for name in names}
+
+    def cig_ins(self, contig: str, start: int, end: int) -> dict[str, np.ndarray] | None:
+        """Large CIGAR insertions at [start, end), or None when the store
+        has none recorded (before schema 0.8)."""
+        g = self._optional_group(contig, "cig_ins")
+        if g is None:
+            return None
+        sl = self._ranged(g, "pos", start, end)
+        return {name: g[name][sl] for name in ("pos", "len")}
+
+    def cig_ins_seqs(self, contig: str, start: int, end: int) -> PackedSeqs | None:
+        """The inserted bases of ``cig_ins(contig, start, end)``, packed."""
+        g = self._optional_group(contig, "cig_ins")
+        if g is None:
+            return None
+        return self._packed_seqs(g, self._ranged(g, "pos", start, end))
 
     def sr(
         self, contig: str, start: int, end: int, with_seq: bool = False

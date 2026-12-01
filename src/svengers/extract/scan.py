@@ -19,7 +19,9 @@ collecting, per record and with minimal Python work:
 - CIGAR deletions: D operations >= min_cigar_sv bp in primary alignments —
   the dominant (often only) evidence for 50-300 bp deletions, which bwa
   aligns THROUGH rather than clipping (raw-candidate recall for that size
-  class was 29% before this channel existed).
+  class was 29% before this channel existed). Each merged run also keeps its
+  reference end and its net length (D minus the I inside the run);
+- CIGAR insertions: I operations >= min_cigar_ins bp, with their bases.
 
 The insert-size model is fit beforehand on a sample of proper pairs.
 """
@@ -93,6 +95,8 @@ class ContigEvidence:
     cig: dict[str, np.ndarray] = field(default_factory=dict)  # large CIGAR deletions
     # schema 0.8 groups; None = not collected (a re-call from an older store)
     oea: dict[str, np.ndarray] | None = None   # one-end-anchored reads
+    cig_ins: dict[str, np.ndarray] | None = None   # large CIGAR insertions
+    cig_ins_seq: PackedSeqs | None = None          # their inserted bases
     ins: dict[str, np.ndarray] = field(default_factory=dict)  # binned insert-size track
     n_reads: int = 0
 
@@ -186,6 +190,13 @@ def scan_contig(
     sr_end = array("Q", [0])        # sequence i is sr_blob[sr_end[i]:sr_end[i + 1]]
     cig_pos = array("I")
     cig_len = array("I")
+    cig_end = array("I")        # reference end of the merged D run
+    cig_net = array("i")        # sum of D minus sum of I inside the run
+    ins_pos = array("I")        # CIGAR insertions >= min_cigar_ins
+    ins_len = array("I")
+    ins_blob = bytearray()
+    ins_end = array("Q", [0])   # inserted bases i: ins_blob[ins_end[i]:ins_end[i + 1]]
+    min_ins = config.min_cigar_ins
     min_cigar = config.min_cigar_sv
     merge_gap = config.cigar_merge_gap
 
@@ -241,10 +252,10 @@ def scan_contig(
                 continue
 
             # ---- split reads: soft clips on primary alignments. The CIGAR
-            # string is cheaper than its tuples: most reads have neither a
-            # soft clip nor a deletion, and give nothing here
+            # string is cheaper than its tuples: most reads have no soft clip,
+            # deletion or insertion, and give nothing here
             cs = rec.cigarstring
-            if cs and ("S" in cs or "D" in cs):
+            if cs and ("S" in cs or "D" in cs or "I" in cs):
                 cigar = rec.cigartuples
                 op0, len0 = cigar[0]
                 if op0 == 4 and len0 >= min_clip:  # leading soft clip
@@ -257,28 +268,62 @@ def scan_contig(
                         if seq:
                             sr_blob += seq[:len0].encode()
                         sr_end.append(len(sr_blob))
-                # large CIGAR deletions (op 2 = D): walk ref-consuming ops.
-                # Nearby D ops within one read are summed — aligners often
-                # fragment one VNTR-contraction deletion into several gaps.
+                # CIGAR walk over reads of 3+ operations (an indel has
+                # aligned bases on both sides).
+                # Large deletions (op 2 = D): nearby D ops within one read are
+                # merged into one run — aligners often fragment one
+                # VNTR-contraction deletion into several gaps. A D joins the
+                # run when it starts at most merge_gap reference bases after
+                # the run's end. Per run: start, sum of D (svlen), reference
+                # end (after its last D) and net length = sum of D minus the
+                # I bases between its first and its last D (an I after the
+                # last D is not in the run).
+                # Large insertions (op 1 = I): each I op >= min_cigar_ins on
+                # its own (no merging), at the reference position of the next
+                # reference base, with its inserted bases.
                 if len(cigar) > 2:
                     ref_cursor = pos
+                    qry_cursor = 0              # index in query_sequence
                     run_start, run_len, run_end = -1, 0, -1
+                    run_ins = 0                 # I bases inside the current run
+                    gap_ins = 0                 # I bases since the run's last D
                     for op, oplen in cigar:
                         if op == 2:  # D
                             if run_start >= 0 and ref_cursor - run_end <= merge_gap:
                                 run_len += oplen
+                                run_ins += gap_ins
                             else:
                                 if run_len >= min_cigar:
                                     cig_pos.append(run_start)
                                     cig_len.append(run_len)
-                                run_start, run_len = ref_cursor, oplen
+                                    cig_end.append(run_end)
+                                    cig_net.append(run_len - run_ins)
+                                run_start, run_len, run_ins = ref_cursor, oplen, 0
+                            gap_ins = 0
                             ref_cursor += oplen
                             run_end = ref_cursor
-                        elif op in (0, 3, 7, 8):  # M, N, =, X consume reference
+                        elif op == 1:  # I: query only
+                            gap_ins += oplen
+                            if oplen >= min_ins:
+                                ins_pos.append(ref_cursor)
+                                ins_len.append(oplen)
+                                seq = rec.query_sequence
+                                if seq:
+                                    ins_blob += seq[qry_cursor : qry_cursor + oplen].encode()
+                                ins_end.append(len(ins_blob))
+                            qry_cursor += oplen
+                        elif op in (0, 7, 8):  # M, =, X: reference and query
                             ref_cursor += oplen
+                            qry_cursor += oplen
+                        elif op == 3:  # N: reference only
+                            ref_cursor += oplen
+                        elif op == 4:  # S: query only (H, P: neither)
+                            qry_cursor += oplen
                     if run_len >= min_cigar:
                         cig_pos.append(run_start)
                         cig_len.append(run_len)
+                        cig_end.append(run_end)
+                        cig_net.append(run_len - run_ins)
                 opn, lenn = cigar[-1]
                 if opn == 4 and lenn >= min_clip:  # trailing soft clip
                     qlen = rec.query_length
@@ -371,8 +416,12 @@ def scan_contig(
         cig={
             "pos": _np(cig_pos, np.uint32),
             "svlen": _np(cig_len, np.uint32),
+            "end": _np(cig_end, np.uint32),
+            "net": _np(cig_net, np.int32),
         },
         ins={"sum": ins_sum.astype(np.float32), "n": ins_n},
+        cig_ins={"pos": _np(ins_pos, np.uint32), "len": _np(ins_len, np.uint32)},
+        cig_ins_seq=PackedSeqs(_np(ins_end, np.uint64), np.frombuffer(ins_blob, dtype=np.uint8)),
         oea={
             "pos": _np(oea_pos, np.uint32),
             "strand": _np(oea_strand, np.uint8),
@@ -396,6 +445,8 @@ def write_contig_evidence(writer: EvidenceStoreWriter, ev: ContigEvidence) -> No
         writer.write_ins(ev.contig, **ev.ins)
     if ev.oea is not None:
         writer.write_oea(ev.contig, **ev.oea)
+    if ev.cig_ins is not None:
+        writer.write_cig_ins(ev.contig, **ev.cig_ins, seqs=ev.cig_ins_seq)
 
 
 def _scan_worker(args) -> ContigEvidence:

@@ -173,3 +173,60 @@ def test_one_end_anchored_reads(tmp_path):
     got = st.oea("chr1", 1200, 20_000)
     assert got["pos"].tolist() == [1500] and got["strand"].dtype == np.uint8
     assert st.oea("chr2", 0, 10_000) is None    # never written: absent, not empty
+
+
+def _seq(n, seed):
+    return "".join(np.random.default_rng(seed).choice(list("ACGT"), n))
+
+
+def test_cigar_insertions_and_deletion_runs(tmp_path):
+    """cig_ins/: every I op >= min_cigar_ins (20) on its own, at the
+    reference position of the next reference base, with its bases (the
+    soft clip before it shifts the query, not the reference). cig/: each
+    merged D run keeps pos and svlen (sum of D) as before, and gains its
+    reference end and net length (D minus the I between its first and last D)."""
+    s1, s2 = _seq(100, 1), _seq(110, 2)
+
+    def build(h):
+        return [
+            _read(h, 1000, "40M25I35M", seq=s1),                 # insertion 25 at 1040
+            _read(h, 1100, "10S30M22I38M", seq=s1),              # insertion 22 at 1130, query 40:62
+            _read(h, 1200, "50M19I31M"),                         # 19 < 20: none
+            _read(h, 1300, "20I80M"),                            # 2 ops: no walk
+            _read(h, 2000, "30M40D5M10I5M20D60M", seq=s2),       # one run: 40 + 20, 10 I inside
+            _read(h, 3000, "30M40D10M25I45M", seq=s2),           # I after the run: not inside
+            _read(h, 4000, "20M35D40M31D50M"),                   # gap 40 > 30: two runs
+            _read(h, 5000, "30M45D20M30I50M", mapq=5),            # MAPQ < 10: nothing
+        ]
+
+    ev = _scan(tmp_path, build)
+    assert ev.cig_ins["pos"].tolist() == [1040, 1130, 3080]
+    assert ev.cig_ins["len"].tolist() == [25, 22, 25]
+    assert list(ev.cig_ins_seq) == [s1[40:65].encode(), s1[40:62].encode(), s2[40:65].encode()]
+    assert ev.cig["pos"].tolist() == [2030, 3030, 4020, 4095]
+    assert ev.cig["svlen"].tolist() == [60, 40, 35, 31]
+    assert ev.cig["end"].tolist() == [2100, 3070, 4055, 4126]
+    assert ev.cig["net"].tolist() == [50, 40, 35, 31]
+    assert ev.cig["net"].dtype == np.int32
+
+    st = _store(tmp_path, ev)
+    assert sorted(st.cig("chr1", 0, 20_000)) == ["pos", "svlen"]
+    cig = st.cig("chr1", 0, 20_000, extra=True)
+    assert cig["end"].tolist() == [2100, 3070, 4055, 4126] and cig["net"].tolist() == [50, 40, 35, 31]
+    ins = st.cig_ins("chr1", 1100, 4000)
+    assert ins["pos"].tolist() == [1130, 3080]
+    assert list(st.cig_ins_seqs("chr1", 1100, 4000)) == [s1[40:62].encode(), s2[40:65].encode()]
+    assert st.cig_ins("chr2", 0, 10_000) is None
+
+
+def test_net_length_can_be_negative(tmp_path):
+    """A run with more inserted than deleted bases has a negative net length;
+    min_cigar_ins is the extract config's."""
+    def build(h):
+        return [_read(h, 1000, "20M30D10M45I10M5D40M", seq=_seq(125, 4))]
+
+    ev = _scan(tmp_path, build, min_cigar_ins=50)
+    assert ev.cig["svlen"].tolist() == [35] and ev.cig["net"].tolist() == [-10]
+    assert ev.cig["end"].tolist() == [1075]
+    assert len(ev.cig_ins["pos"]) == 0          # 45 < 50
+    assert len(ev.cig_ins_seq) == 0

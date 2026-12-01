@@ -25,6 +25,7 @@ class ExtractConfig:
     min_clip_baseq: float = 10.0     # minimum mean base quality of the clip
     min_cigar_sv: int = 30           # CIGAR deletion (D) ops >= this are junction evidence
     cigar_merge_gap: int = 30        # D ops closer than this within one read are summed
+    min_cigar_ins: int = 20          # CIGAR insertion (I) ops >= this are recorded (cig_ins/)
     insert_bin_size: int = 100       # bin size of the local insert-size track
     insert_fit_pairs: int = 1_000_000  # proper pairs used to fit the insert-size model
     insert_z_discordant: float = 4.0   # |insert - mu| > z*sigma => discordant
