@@ -13,7 +13,6 @@ import contextlib
 import csv
 import gzip
 import logging
-import re
 from pathlib import Path
 
 import numpy as np
@@ -249,12 +248,12 @@ def read_own_sites(members: str | Path, sample: str) -> set[str]:
     """Site IDs nominated by ``sample``'s own passing calls, from the
     ``site_id<TAB>sample`` table `svengers merge` writes beside the sites.
 
-    The table lists every nominating sample of every site (millions of
-    lines on a large cohort, read by each of the per-sample jobs): it is
-    decompressed in large chunks and this sample's lines are found by a
-    regular expression instead of a Python loop over every line."""
-    pat = re.compile(rb"^([^\t\n]*)\t(?:[^\n]*\t)?" + re.escape(sample.encode()) + rb"\n",
-                     re.MULTILINE)
+    The table lists every nominating sample of every site (~19 million
+    lines for a cohort of 2,670 genomes, read by each per-sample job): it
+    is decompressed in large chunks and this sample's lines are found with
+    bytes.find on ``<TAB>sample<NEWLINE>`` instead of a Python loop over
+    every line."""
+    needle = b"\t" + sample.encode() + b"\n"
     own: set[str] = set()
     opener = gzip.open if str(members).endswith(".gz") else open
     rest = b""
@@ -263,7 +262,11 @@ def read_own_sites(members: str | Path, sample: str) -> set[str]:
             chunk = rest + chunk
             cut = chunk.rfind(b"\n") + 1
             rest = chunk[cut:]
-            own.update(m.decode() for m in pat.findall(chunk, 0, cut))
+            pos = chunk.find(needle, 0, cut)
+            while pos >= 0:
+                line = chunk.rfind(b"\n", 0, pos) + 1
+                own.add(chunk[line:chunk.index(b"\t", line)].decode())
+                pos = chunk.find(needle, pos + len(needle), cut)
     return own
 
 
