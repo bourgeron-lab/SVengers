@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "dev/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "dev/**"]
 
 jobs:
   lint:
@@ -16,7 +16,7 @@ jobs:
           python-version: "3.12"
       - name: Ruff
         run: |
-          pip install ruff
+          pip install "ruff==0.17.6"
           ruff check src tests
 
   tests:
@@ -38,6 +38,22 @@ jobs:
       - name: Run tests
         shell: micromamba-shell {0}
         run: pytest tests/ -q
+
+  # the pip / uv install path, from pyproject.toml and uv.lock, on the Python
+  # versions the conda environment (3.12) does not cover
+  tests-uv:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run tests
+        run: uv run --locked --extra dev pytest tests/ -q
 
   container:
     runs-on: ubuntu-24.04
