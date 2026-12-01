@@ -6,6 +6,9 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 
+[manifest]
+build-constraints = [{ name = "pysam", specifier = "==0.24.1" }]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.7"
