@@ -217,3 +217,33 @@ def test_without_calls_dir_unchanged(tmp_path):
     assert (st.n_denovo, st.n_denovo_genotype_only) == (6, 0)
     summ = list(csv.DictReader(open(tmp_path / "s.tsv"), delimiter="\t"))
     assert summ[0]["n_denovo_genotype_only"] == summ[0]["n_denovo_weak"] == "NA"
+
+
+def test_calls_dir_without_any_vcf_raises(tmp_path):
+    """A --calls-dir that holds none of the members' VCFs (e.g. a relative path
+    resolved from another working directory) is an error, not a silent run in
+    which every de novo passes as confirmed."""
+    import pytest
+
+    ped = _setup(tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    with pytest.raises(FileNotFoundError, match="no <sample>/<sample>.filtered.vcf.gz"):
+        run_ped_annotate(tmp_path / "cohort.vcf.gz", ped, tmp_path / "m.tsv", None,
+                         calls_dir=tmp_path / "elsewhere")
+
+
+def test_child_without_vcf_is_not_confirmed(tmp_path):
+    """Own calls requested, the father's VCF present, the child's missing: no
+    de novo of that child can be confirmed."""
+    ped = _setup(tmp_path)
+    (tmp_path / "samples" / "C" / "C.filtered.vcf.gz").unlink()
+    (tmp_path / "samples" / "C" / "C.filtered.vcf.gz.tbi").unlink()
+    d = tmp_path / "samples" / "F"
+    d.mkdir()
+    _calls(d / "F.filtered.vcf.gz", [], sample="F")
+    [st] = run_ped_annotate(tmp_path / "cohort.vcf.gz", ped, tmp_path / "m.tsv", None,
+                            calls_dir=tmp_path / "samples")
+    r = _rows(tmp_path / "m.tsv")
+    assert {v["inheritance"] for v in r.values()} == {"denovo_weak"}
+    assert {v["child_call"] for v in r.values()} == {""}
+    assert (st.n_denovo, st.n_denovo_weak) == (0, len(SITES))

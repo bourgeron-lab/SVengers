@@ -416,6 +416,10 @@ def _ped_region(task) -> tuple[dict[str, list[int]], str]:
                             and all(c in ("none", "NA") for c in pc)
                             and (n_other <= limit or bool(locus))
                         )
+                    elif own is not None and child_call == "":
+                        # own calls were requested but this child has no
+                        # filtered VCF: nothing confirms the de novo
+                        strict = False
                     else:
                         strict = True
                     if not confident:
@@ -493,6 +497,21 @@ def run_ped_annotate(
         members = sorted({ind.sample_id for t in usable for ind in t})
         own_paths = own_call_paths(calls_dir, members)
         logger.info("ped: own calls of %d/%d trio members under %s", len(own_paths), len(members), calls_dir)
+        if members and not own_paths:
+            # e.g. a relative path resolved from another working directory:
+            # every de novo would otherwise pass as confirmed, silently
+            raise FileNotFoundError(
+                f"--calls-dir {calls_dir}: no <sample>/<sample>.filtered.vcf.gz for any of the "
+                f"{len(members)} trio members"
+            )
+        if len(own_paths) < len(members):
+            missing = sorted(set(members) - set(own_paths))
+            logger.warning(
+                "ped: %d trio members have no filtered VCF under %s; a child among them gets "
+                "no confirmed de novo (denovo_weak), a parent among them counts as without a "
+                "call: %s",
+                len(missing), calls_dir, ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else ""),
+            )
     family_of = {s: ind.family_id for s, ind in pedigree.individuals.items()}
     n_ped = sum(1 for s in vcf_samples if s in family_of)
     max_other = max(max_other_carriers, int(max_other_carrier_frac * n_ped))

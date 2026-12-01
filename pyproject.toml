@@ -25,20 +25,22 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
     "numba>=0.59",
-    "zarr>=2.17",
+    "zarr>=3",  # stores are written in zarr format 3; older v2 stores still read
     "scikit-learn>=1.7,<1.8",  # the shipped filter models are 1.7 pickles
     "typer>=0.12",
     "intervaltree>=3.1",
+    "matplotlib>=3.7",  # report and benchmark figures
+    "joblib>=1.3",      # filter model files
 ]
 
 [project.optional-dependencies]
 bigwig = ["pyBigWig>=0.3.22"]
 parquet = ["pyarrow>=14"]
-dev = ["pytest>=8", "ruff>=0.4"]
+dev = ["pytest>=8", "ruff>=0.4", "pyarrow>=14"]
 
 [project.scripts]
-svengers = "svengers.cli:app"
-vedette = "svengers.cli:app"  # pre-2.0 name, kept as an alias
+svengers = "svengers.cli:run"
+vedette = "svengers.cli:run"  # pre-2.0 name, kept as an alias
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/svengers"]

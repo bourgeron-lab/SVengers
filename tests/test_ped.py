@@ -9,10 +9,10 @@ FAM1\tMOM1\t0\t0\t2\t1
 """
 
 HEADERED = """\
-FID\tsample_id\tFatherBarcode\tMotherBarcode\tSex\tPheno_ASD_curated
-220151\tB00ID5W\tC0005J0\tC0005IO\t2\t1
-220151\tC0005IO\t0\t0\t2\t-9
-220151\tC0005J0\t0\t0\t1\t-9
+FID\tsample_id\tFatherBarcode\tMotherBarcode\tSex\tPhenotype
+FAM2\tCHILD2\tDAD2\tMOM2\t2\t1
+FAM2\tMOM2\t0\t0\t2\t-9
+FAM2\tDAD2\t0\t0\t1\t-9
 """
 
 
@@ -39,8 +39,8 @@ def test_headered(tmp_path):
     ped = parse_ped(_write(tmp_path, HEADERED))
     assert len(ped.individuals) == 3
     assert len(ped.trios()) == 1
-    assert ped.sex_of("B00ID5W") == 2
-    assert ped.individuals["C0005IO"].phenotype == "-9"
+    assert ped.sex_of("CHILD2") == 2
+    assert ped.individuals["MOM2"].phenotype == "-9"
 
 
 def test_conflicting_duplicate_id_raises(tmp_path):

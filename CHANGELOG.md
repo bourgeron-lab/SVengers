@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased (2.8.1)
+
+Fixes outside the method: calls, genotypes and filters are unchanged.
+
+- **De novo confirmation needs the own calls it claims to check.** `ped-annotate
+  --calls-dir` stops with an error when it finds none of the trio members'
+  `<S>/<S>.filtered.vcf.gz`, and a child without its filtered VCF gets no confirmed de
+  novo (`denovo_weak`). Before, a `--calls-dir` that pointed nowhere (in Nextflow, a
+  relative `--outdir`, as in the shipped `params.yml`) left every confident de novo
+  confirmed, with one log line as the only sign. The Nextflow `ped` and `report` steps now
+  resolve `<outdir>/samples` to an absolute path. Production runs used absolute paths and
+  found every member's calls (1,549/1,549 on dataset_paper, 254/254 on PMS).
+- **Nextflow retries resource failures only** (exit status 104, 130-145, 247); a Python
+  error fails the task at once instead of being resubmitted with larger requests.
+  `svengers` exits with 137 when one of its worker processes is killed (`BrokenProcessPool`,
+  in practice the memory limit), so those runs are still retried with more memory.
+- **`process.resourceLimits`** in each profile (`local`: 8 CPUs, 32 GB, 24 h), replacing
+  the `max_memory` / `max_cpus` / `max_time` params that nothing read; Nextflow >= 24.04.
+  The README and the config explain that the trace's `peak_rss` counts forked workers'
+  shared memory once per worker (394 GB reported for a cohort-filter that ran within 32 GB).
+- **Dependencies**: `zarr>=3` (production stores are zarr format 3, now written with
+  `zarr_format=3` explicitly; older v2 stores still read), `matplotlib` and `joblib`
+  declared, `pyarrow` in `dev`; the bioconda recipe takes the same, and scikit-learn
+  1.7 for the shipped models.
+- **Tests**: synthetic sample and family IDs in `tests/test_ped.py` and `tests/test_qc.py`.
+
 ## v2.8.0 — 2026-11-30
 
 **Tandem-duplication junctions.** The freeze was reopened for this fix: the Platinum

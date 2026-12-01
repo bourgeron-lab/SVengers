@@ -66,7 +66,7 @@ SVengers is a Python package (src layout, CLI `svengers` built with
 [typer](https://typer.tiangolo.com)). It runs on Python 3.12 (`pyproject.toml` accepts
 ≥ 3.11) with pysam, numpy, scipy, numba, zarr, scikit-learn, typer and intervaltree;
 pyBigWig is needed to read the population-coverage track, matplotlib for the report and
-benchmark figures. The conda/micromamba environment in `containers/environment.yml` pins
+benchmark figures. The conda/micromamba environment in `containers/environment.yml` lists
 all of them:
 
 ```bash
@@ -1441,8 +1441,15 @@ Nextflow resources (`workflows/nextflow/nextflow.config`, scaled with the retry 
 | `SVENGERS_MOSAIC` | 1 | 4 GB × attempt | 1 h |
 | `SVENGERS_REPORT` | 16 | 48 GB × attempt | 12 h |
 
-24 GB covers 2,664 of 2,670 genomes of the largest cohort (p99 16 GB); noisy genomes peak
-near 48 GB. The SLURM executor submits at most 200 jobs at a time.
+24 GB covers 2,664 of 2,670 genomes of the largest cohort (p99 16 GB); genomes sequenced
+at ~90× are killed at 24 GB and finish at 72 GB. Only resource failures are retried
+(exit status 104, 130-145 or 247; `svengers` exits 137 when one of its worker processes is
+killed); a Python error fails the task at once. The Nextflow trace's `peak_rss` adds up
+the memory of every process of a task, counting the pages forked workers share with their
+parent once per worker: on 2,670 genomes it reports 394 GB for a cohort-filter that ran
+within its 32 GB. Size requests from SLURM's accounting, not from the trace. Each profile
+caps requests with `process.resourceLimits` (8 CPUs, 32 GB, 24 h for `local`). The SLURM
+executor submits at most 200 jobs at a time.
 
 ## Known limitations
 
