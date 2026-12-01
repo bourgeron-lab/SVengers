@@ -230,3 +230,37 @@ def test_net_length_can_be_negative(tmp_path):
     assert ev.cig["end"].tolist() == [1075]
     assert len(ev.cig_ins["pos"]) == 0          # 45 < 50
     assert len(ev.cig_ins_seq) == 0
+
+
+def test_store_completion_flag(tmp_path, caplog):
+    """A store is complete once its call's last step marks it; readers warn
+    (once per store), never fail, on one that is not marked, or that predates
+    the flag (schema < 0.8); the call reading its own store does not warn."""
+    import zarr
+
+    w = EvidenceStoreWriter(tmp_path / "a.zarr", "S", "ref", 100)
+    w.set_meta(read_length=151.0)
+    with caplog.at_level("WARNING"):
+        st = EvidenceStore(tmp_path / "a.zarr")
+        EvidenceStore(tmp_path / "a.zarr")
+    assert not st.complete and st.read_length == 151.0
+    assert sum("not marked complete" in r.message for r in caplog.records) == 1
+
+    caplog.clear()
+    w.set_meta(complete=True)
+    with caplog.at_level("WARNING"):
+        st = EvidenceStore(tmp_path / "a.zarr")
+    assert st.complete and not caplog.records
+
+    old = zarr.open_group(str(tmp_path / "b.zarr"), mode="w")
+    old.attrs.update(schema_version="0.7", sample="S", reference_id="ref", bin_size=100)
+    with caplog.at_level("WARNING"):
+        st = EvidenceStore(tmp_path / "b.zarr")
+    assert not st.complete and st.read_length is None
+    assert any("without a completion flag" in r.message for r in caplog.records)
+
+    caplog.clear()
+    w2 = EvidenceStoreWriter(tmp_path / "c.zarr", "S", "ref", 100)
+    with caplog.at_level("WARNING"):
+        EvidenceStore(w2.path, check_complete=False)
+    assert not caplog.records

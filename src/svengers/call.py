@@ -115,7 +115,8 @@ def _hidden_splits(name: str) -> list:
     from .breakpoints.resolve import recover_junctions
 
     store, lengths, fasta, bp = _HIDDEN_CTX
-    ev = contig_evidence(EvidenceStore(store), name, lengths[name], with_seq=True)
+    ev = contig_evidence(EvidenceStore(store, check_complete=False), name, lengths[name],
+                         with_seq=True)
     with pysam.FastaFile(fasta) as fa:
         ref_arr = np.frombuffer(fa.fetch(name).upper().encode(), dtype=np.uint8)
     return recover_junctions(ev.sr, ev.sr_seq, ref_arr, bp)
@@ -383,6 +384,9 @@ def run_call(
         insert_mu=insert.mu,
         insert_sigma=insert.sigma,
         insert_n_pairs=insert.n_pairs,
+        # median read length of the insert-size fit (a re-call: the source's)
+        read_length=(insert.read_length if cram else
+                     source.read_length if source is not None else None),
         wave_score=wave_score,
         wave_by_contig={k: round(v, 4) for k, v in wave_by_contig.items()},
         wave_score_pon=wave_score_pon,
@@ -410,7 +414,8 @@ def run_call(
             )
     # from here the junction evidence is read back from the run's own store,
     # one contig at a time
-    run_store = EvidenceStore(store_path) if (cram or evidence_store) else None
+    run_store = (EvidenceStore(store_path, check_complete=False)
+                 if (cram or evidence_store) else None)
 
     # ---- segmentation, junctions, reconciliation, genotyping
     # sequence coverage estimate (for the junction-support Poisson rate)
@@ -517,4 +522,6 @@ def run_call(
     write_vcf(calls, [by_name[n] for n in call_names], sample, vcf_path, command,
               karyotype=karyo["karyotype"] if karyo else None, aneuploidies=aneu)
     logger.info("%s: %d calls -> %s", sample, len(calls), vcf_path)
+    # the last step: the store and the VCF are both written
+    writer.set_meta(complete=True)
     return vcf_path, store_path

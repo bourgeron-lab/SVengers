@@ -21,6 +21,7 @@ Estimated size: 80-120 MB per 35x genome at 100 bp bins -> ~1 TB for 10k samples
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,8 @@ from typing import Any
 
 import numpy as np
 import zarr
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "0.7"
 # 0.2 adds optional sr clip sequences; 0.3 adds large CIGAR deletions (cig/);
@@ -164,6 +167,8 @@ class EvidenceStoreWriter:
             reference_id=reference_id,
             bin_size=bin_size,
             created=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            # set to true as the last step of a successful call (schema 0.8)
+            complete=False,
         )
 
     def set_meta(self, **kwargs: Any) -> None:
@@ -278,10 +283,18 @@ class EvidenceStoreWriter:
         _write_seqs(g, seqs, order)
 
 
-class EvidenceStore:
-    """Read-side API — the contract used by filter and cohort stages."""
+_WARNED_INCOMPLETE: set[str] = set()
 
-    def __init__(self, path: str | Path):
+
+class EvidenceStore:
+    """Read-side API — the contract used by filter and cohort stages.
+
+    ``check_complete``: log a warning (once per store and process) when the
+    store is not marked complete; the call reading its own store while
+    writing it turns it off. Every array of schema 0.8 is optional here:
+    its reader returns None, or leaves it out, on a store without it."""
+
+    def __init__(self, path: str | Path, check_complete: bool = True):
         self.path = Path(path)
         self.root = zarr.open_group(str(self.path), mode="r")
         self.meta: dict[str, Any] = dict(self.root.attrs)
@@ -291,6 +304,28 @@ class EvidenceStore:
                 f"{self.meta.get('schema_version')!r} not in supported {sorted(SUPPORTED_SCHEMAS)}"
             )
         self.bin_size: int = int(self.meta["bin_size"])
+        if check_complete and not self.complete and str(self.path) not in _WARNED_INCOMPLETE:
+            _WARNED_INCOMPLETE.add(str(self.path))
+            if "complete" in self.meta:
+                logger.warning("%s: evidence store not marked complete: the call writing "
+                               "it did not finish (or is still running)", path)
+            else:
+                logger.warning("%s: evidence store without a completion flag (schema %s, "
+                               "before 0.8): read as it is", path,
+                               self.meta.get("schema_version"))
+
+    @property
+    def complete(self) -> bool:
+        """True once the call that wrote the store finished (attribute
+        ``complete``, schema 0.8); False when unset, as on every older store."""
+        return self.meta.get("complete") is True
+
+    @property
+    def read_length(self) -> float | None:
+        """Median read length measured by the insert-size fit (schema 0.8),
+        or None (older store, or a call without a CRAM)."""
+        rl = self.meta.get("read_length")
+        return float(rl) if rl is not None else None
 
     @property
     def sample(self) -> str:
