@@ -49,8 +49,9 @@ jobs:
       - name: Smoke test
         run: |
           docker run --rm ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} --version
-          docker run --rm --entrypoint test ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} \
-            -s /opt/svengers/models/v15/model_del.joblib
+          # sha256 of the model files, and the portable models against the pickles, bit for bit
+          docker run --rm ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} \
+            model verify /opt/svengers/models/v15
       - name: Push to GitHub Container Registry
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin

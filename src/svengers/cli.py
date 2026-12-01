@@ -1116,6 +1116,48 @@ def train(
     typer.echo(f"models -> {out}")
 
 
+model_app = typer.Typer(help="Filter model files: portable export and verification")
+app.add_typer(model_app, name="model")
+
+
+@model_app.command("export")
+def model_export(
+    model_dir: Path = typer.Argument(..., help="Model directory with pickled models (joblib)"),
+    out_dir: Path = typer.Argument(..., help="Output model directory (may be MODEL_DIR)"),
+    drop_pickles: bool = typer.Option(
+        False, "--drop-pickles", help="Do not copy the joblib pickles to OUT_DIR"
+    ),
+) -> None:
+    """Convert pickled filter models to the portable format (numpy arrays + JSON).
+
+    Needs scikit-learn 1.7 to read the pickles; refuses to write anything unless
+    the portable models give the pickles' probabilities bit for bit."""
+    from .filter.model import export_model
+
+    manifest = export_model(model_dir, out_dir, keep_pickles=not drop_pickles)
+    for name, digest in manifest["files"].items():
+        typer.echo(f"{digest}  {name}")
+    typer.echo(f"portable model -> {out_dir}")
+
+
+@model_app.command("verify")
+def model_verify(
+    model_dir: Path = typer.Argument(..., help="Model directory"),
+) -> None:
+    """Check a model directory: sha256 of its files, and the portable models
+    against the pickles when both are there (needs scikit-learn)."""
+    from .filter.model import verify_model
+
+    try:
+        report = verify_model(model_dir)
+    except ValueError as e:
+        typer.echo(f"FAILED: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(f"{len(report['files'])} files match manifest.json; loads as {report['format']}")
+    if "pickle_check" in report:
+        typer.echo(f"portable vs pickle: {report['pickle_check']}")
+
+
 # exit status of a run whose worker process died: 128 + SIGKILL, what an
 # out-of-memory kill of the whole task gives, so a scheduler retry rule keyed
 # on resource exit codes also retries it with more memory

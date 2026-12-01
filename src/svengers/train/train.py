@@ -22,7 +22,16 @@ from pathlib import Path
 import numpy as np
 
 from .. import __version__
-from ..filter.model import CalibratedModel
+from ..filter import portable
+from ..filter.model import (
+    MODEL_LIBRARIES,
+    MODEL_STEMS,
+    PICKLE_SUFFIX,
+    CalibratedModel,
+    library_versions,
+    max_abs_diff,
+    sha256_file,
+)
 from ..filter.schema import FEATURES, schema_hash
 
 logger = logging.getLogger(__name__)
@@ -268,11 +277,25 @@ def train_models(
         )
         if dead:
             manifest.setdefault("constant_features", {})[svtype] = sorted(dead)
-    for svtype, fname in (("DEL", "model_del.joblib"), ("DUP", "model_dup.joblib")):
+    files: list[str] = []
+    for svtype, stem in MODEL_STEMS:
         d = data[svtype]
         model, metrics = train_one(d["X"], d["y"], d["contig"], svtype, w=d["w"])
-        joblib.dump(model, out_dir / fname)
+        # portable copy (what scoring reads), checked bit for bit against the
+        # fitted model on the training rows and on threshold probe rows
+        port = portable.from_sklearn(model, svtype)
+        for X in (d["X"], portable.probe_rows([port], 5000)):
+            diff = max_abs_diff(port, model, X)
+            if diff != 0.0:
+                raise RuntimeError(f"{svtype}: portable model differs from scikit-learn: {diff}")
+        files += [path.name for path in port.save(out_dir, stem)]
+        joblib.dump(model, out_dir / (stem + PICKLE_SUFFIX))
+        files.append(stem + PICKLE_SUFFIX)
         manifest["metrics"][svtype] = metrics
+    versions = library_versions(*MODEL_LIBRARIES)
+    manifest["model_format"] = {"name": portable.FORMAT, "version": portable.FORMAT_VERSION}
+    manifest["libraries"] = {"training": versions, "export": versions}
+    manifest["files"] = {name: sha256_file(out_dir / name) for name in sorted(files)}
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     logger.info("models written to %s", out_dir)
     return manifest
