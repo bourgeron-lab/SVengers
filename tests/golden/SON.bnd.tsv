@@ -1,0 +1,2 @@
+sample	contig_a	pos_a	side_a	contig_b	pos_b	side_b	pe	sr_a	sr_b	mapq	flag	kind
+SON	chr2	500000	L	chr2	508000	L	31	9	8	60	subtelomeric	INV

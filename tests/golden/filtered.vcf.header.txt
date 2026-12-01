@@ -1,0 +1,42 @@
+##ALT=<ID=DEL,Description="Deletion">
+##ALT=<ID=DUP,Description="Duplication">
+##FILTER=<ID=CohortArtifact,Description="Recurrent cohort artifact locus">
+##FILTER=<ID=LowMap,Description="Call lies in low-mappability/segdup context without split-read support">
+##FILTER=<ID=LowPosterior,Description="Depth-only call with CN posterior below threshold">
+##FILTER=<ID=LowSQ,Description="Calibrated quality below threshold">
+##FILTER=<ID=MaxN,Description="Call overlaps excluded/N regions above threshold">
+##FILTER=<ID=MinSize,Description="Call smaller than the minimum reported size">
+##FILTER=<ID=NoEvidence,Description="Insufficient supporting evidence">
+##FILTER=<ID=PASS,Description="All filters passed">
+##FILTER=<ID=PopStdev,Description="Depth-only call in a population high-variance region">
+##FORMAT=<ID=BAFDEV,Number=1,Type=Float,Description="Mean absolute deviation of het VAF from 0.5">
+##FORMAT=<ID=BAFN,Number=1,Type=Integer,Description="Informative het sites within the call">
+##FORMAT=<ID=CG,Number=1,Type=Integer,Description="Reads carrying the event as a CIGAR deletion">
+##FORMAT=<ID=CN,Number=1,Type=Integer,Description="Most likely integer copy number">
+##FORMAT=<ID=CNQ,Number=1,Type=Float,Description="Copy-number posterior probability">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype quality (phred)">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=IP,Number=1,Type=Integer,Description="Spanning proper pairs behind the insert-shift estimate">
+##FORMAT=<ID=IZ,Number=1,Type=Float,Description="Insert-size-shift z-score (INSERT-source calls)">
+##FORMAT=<ID=PE,Number=1,Type=Integer,Description="Supporting discordant pairs">
+##FORMAT=<ID=RD,Number=1,Type=Float,Description="Mean GC-corrected copy ratio over the call">
+##FORMAT=<ID=SQ,Number=1,Type=Float,Description="Calibrated variant quality from the SVengers filter (phred)">
+##FORMAT=<ID=SR,Number=1,Type=Integer,Description="Supporting split/clipped reads">
+##INFO=<ID=CIEND,Number=2,Type=Integer,Description="Confidence interval around END">
+##INFO=<ID=CIPOS,Number=2,Type=Integer,Description="Confidence interval around POS">
+##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the variant">
+##INFO=<ID=EXCLUDE_OVL,Number=1,Type=Float,Description="Fraction of call overlapping the exclusion mask">
+##INFO=<ID=HOMLEN,Number=1,Type=Integer,Description="Reference micro-homology length at the junction">
+##INFO=<ID=IMPRECISE,Number=0,Type=Flag,Description="Breakpoints not base-pair resolved">
+##INFO=<ID=LCR_OVL,Number=1,Type=Float,Description="Fraction of call overlapping low-complexity/self-chain regions">
+##INFO=<ID=MASKFRAC,Number=1,Type=Float,Description="Fraction of spanned bins that are masked">
+##INFO=<ID=MODEL_VER,Number=1,Type=String,Description="SVengers filter model version">
+##INFO=<ID=NBINS,Number=1,Type=Integer,Description="Number of depth bins spanned">
+##INFO=<ID=NONREF_GT,Number=0,Type=Flag,Description="GT and GQ are the most likely non-reference genotype of this PASS call and its confidence among the non-reference genotypes: the genotyper's prior alone had made it 0/0">
+##INFO=<ID=POPCOV_SD,Number=1,Type=Float,Description="Mean population coverage stdev over the call">
+##INFO=<ID=REFMINOR,Number=1,Type=Float,Description="Fraction of the call's depth bins where GRCh38 carries the minor allele (most of the panel of normals deleted there): read against the reference, a deletion most people carry">
+##INFO=<ID=SEGDUP_OVL,Number=1,Type=Float,Description="Fraction of call overlapping segmental duplications">
+##INFO=<ID=SOURCE,Number=1,Type=String,Description="Evidence source: DEPTH, JUNCTION or BOTH">
+##INFO=<ID=SQ_OVERRIDE,Number=1,Type=String,Description="Reason the calibrated SQ was overridden (LARGE_DEL_DEPTH: deletion beyond the model's training size range whose chromosome-level depth confirms a copy loss; LARGE_DUP_BAF: large duplication whose heterozygous sites show the allelic imbalance of a copy gain; TERMINAL_DEL_DEPTH: deletion reaching a contig end, with a single breakpoint and so little junction evidence, whose depth shows a clean copy loss; UNIQUE_DEL_DEPTH: depth-only deletion >= 10 kb outside repeats whose depth shows a clean copy loss, in a genome without coverage waves; JUNCTION_DUP_DEPTH: duplication of 300 bp - 100 kb seen by both depth and junction reads, CN >= 3 (below 1 kb: >= 6 everted pairs, outside repeats), in a genome without strong coverage waves; UNIQUE_DUP_DEPTH: duplication >= 10 kb outside repeats whose depth shows a clean copy gain, in a genome without strong coverage waves)">
+##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Signed length of the variant">
+##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">

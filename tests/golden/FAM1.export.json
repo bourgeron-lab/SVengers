@@ -1,0 +1,20 @@
+{
+ "clingen": [],
+ "cohort": "run",
+ "coordinates": "start/end: first/last affected base, 1-based inclusive; vcf_pos = start - 1 (VCF POS, padding base)",
+ "events_pass_only": false,
+ "export_nonpass_max_carrier_frac": null,
+ "family_id": "FAM1",
+ "members": [
+  "DAD",
+  "MUM",
+  "SON"
+ ],
+ "min_carrier_gq": 20,
+ "missing_value": "",
+ "model_version": "v15",
+ "parquet": "FAM1.svengers.parquet",
+ "pon": null,
+ "rows": 4,
+ "schema_version": 1
+}
