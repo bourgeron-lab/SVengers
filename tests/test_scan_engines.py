@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import random
+import re
 
 import numpy as np
 import pysam
@@ -620,7 +621,11 @@ def test_engine_from_toml_and_cli(tmp_path):
     toml = tmp_path / "s.toml"
     toml.write_text('[extract]\nscan_engine = "python"\n')
     assert load_config(toml).extract.scan_engine == "python"
+    # plain, wide output: on CI (GitHub Actions) typer's rich formatting adds colour codes
+    # and a narrow box that split the option name
+    env = {"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200", "_TYPER_FORCE_DISABLE_TERMINAL": "1"}
     result = CliRunner().invoke(app, ["call", "--sample", "S", "--out-dir", str(tmp_path / "o"),
-                                      "--scan-engine", "fortran"])
+                                      "--scan-engine", "fortran"], env=env)
     assert result.exit_code != 0
-    assert "--scan-engine" in result.output
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--scan-engine" in output
