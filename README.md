@@ -67,20 +67,36 @@ SVengers is a Python package (src layout, CLI `svengers` built with
 ≥ 3.11) with pysam, numpy, scipy, numba, zarr, scikit-learn, typer and intervaltree;
 pyBigWig is needed to read the population-coverage track, matplotlib for the report and
 benchmark figures. The conda/micromamba environment in `containers/environment.yml` lists
-all of them:
+all of them.
+
+Installing from source compiles a Cython extension (`svengers.extract._cscan`, the
+compiled part of the CRAM scan) against pysam's C API: it needs a C compiler, Cython and
+setuptools (pinned in `pyproject.toml`, `[build-system]`), and pysam at build time. The
+extension is required (no pure-Python fallback) and is tied to the pysam it was compiled
+against: importing it with another pysam version stops with a message asking to rebuild.
+`containers/build-environment.yml` adds the build tools to a conda environment, and
+`--no-build-isolation` compiles against that environment's pysam:
 
 ```bash
 git clone https://github.com/bourgeron-lab/SVengers.git
 cd SVengers
 micromamba create -n svengers -f containers/environment.yml
-micromamba run -n svengers pip install -e .            # or -e ".[bigwig,dev]"
+micromamba install -n svengers -f containers/build-environment.yml   # compiler, Cython
+micromamba run -n svengers pip install --no-build-isolation -e .     # or -e ".[bigwig,dev]"
 micromamba run -n svengers svengers --help
 ```
 
+With uv, `uv sync` (or `uv run svengers ...`) builds it with the system compiler
+(Xcode command-line tools on macOS, gcc on Linux) against the pysam of `uv.lock`
+(`tool.uv.build-constraint-dependencies` in `pyproject.toml`).
+
 On linux-64, `containers/environment.linux-64.lock` pins the exact packages the container
 and CI use (`micromamba create -n svengers -f containers/environment.linux-64.lock`, then
-`pip install --no-deps -e .`); `containers/lock.sh` regenerates it after a change to
-`environment.yml`.
+`micromamba install -n svengers --freeze-installed -f containers/build-environment.yml`
+and `pip install --no-deps --no-build-isolation -e .`); `containers/lock.sh` regenerates
+it after a change to `environment.yml`. The build tools stay out of the lock and out of
+the runtime images: the Dockerfile and the Apptainer definition compile the wheel in a
+builder stage and install it over the lock.
 
 A dedicated environment is recommended: the CLI and the Nextflow wrapper call the
 `svengers` executable of that environment (`params.svengers_bin`).
@@ -1573,6 +1589,18 @@ executor submits at most 200 jobs at a time.
 micromamba run -n svengers python -m pytest tests/ -q
 micromamba run -n svengers ruff check src tests
 ```
+
+or, with uv, `uv run --extra dev pytest tests/ -q`.
+
+A checkout is used through an editable install, which compiles the Cython extension
+(`src/svengers/extract/_cscan.pyx`) in place; a C compiler is needed (see
+Installation). After editing a `.pyx` file, rebuild: `uv sync` does it by itself (the
+`.pyx` files are in `tool.uv.cache-keys`), with pip rerun `pip install
+--no-build-isolation -e .`. After a pysam upgrade in the environment, rebuild too (the
+import of `svengers.extract.cscan` says so). `uv build` (or `python -m build`) makes the
+sdist (Cython source, no generated C) and a platform wheel carrying the compiled module.
+The plan for porting the scan to Cython is in
+[docs/design/cython-scan.md](docs/design/cython-scan.md).
 
 Design notes, the decisions behind each component and the open work are in
 `docs/ROADMAP.md`; release notes are in `CHANGELOG.md`.

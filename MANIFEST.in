@@ -1,0 +1,4 @@
+# sdist: the Cython sources, never the C files Cython generates from them (those depend
+# on the pysam they were generated against and are rebuilt from the .pyx at install)
+recursive-include src *.pyx
+global-exclude *.c *.so

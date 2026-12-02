@@ -27,6 +27,12 @@ models/v11b/
 runs/
 genetrek-data-*.tsv
 
+# Cython build products (the extensions are built from src/svengers/**/*.pyx)
+src/svengers/**/*.c
+src/svengers/**/*.html
+*.so
+*.pyd
+
 # local assistant files (kept on disk, not in the repository)
 CLAUDE.md
 .claude/

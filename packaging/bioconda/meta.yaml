@@ -16,20 +16,28 @@ source:
 
 build:
   number: 0
-  noarch: python
-  script: "{{ PYTHON }} -m pip install . --no-deps -vv"
+  # not noarch: the package has a compiled extension (Cython, against pysam's C API)
+  skip: true  # [py < 311 or win]
+  # --no-build-isolation: compile against the host pysam, the one pinned in run below
+  script: "{{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv"
   entry_points:
     - svengers = svengers.cli:run
     - vedette = svengers.cli:run
 
 requirements:
+  build:
+    - {{ compiler('c') }}
   host:
-    - python >=3.11
+    - python
     - pip
-    - hatchling
-  run:
-    - python >=3.11
+    - setuptools ==84.2.1  # as pinned in pyproject.toml [build-system]
+    - cython ==3.3.2
     - pysam >=0.22
+  run:
+    - python
+    # the extension reads pysam's structures: run with the pysam it was compiled against
+    # (svengers.extract.cscan refuses another version at import)
+    - {{ pin_compatible('pysam', min_pin='x.x.x', max_pin='x.x.x') }}
     - numpy >=1.26
     - scipy >=1.11
     - numba >=0.59
@@ -43,6 +51,7 @@ requirements:
 test:
   commands:
     - svengers --version
+    - python -c "import svengers.extract.cscan"
     - svengers --help
 
 about:

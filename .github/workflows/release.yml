@@ -16,13 +16,17 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: "3.12"
+      # sdist (Cython source, no generated C) and a CPython 3.12 linux_x86_64 wheel with
+      # the compiled extension, built against the pysam of uv.lock (the wheel refuses
+      # another pysam at import: install from the sdist elsewhere)
       - name: Build distributions
         run: |
-          python -m pip install build
-          python -m build
+          uv build
+          unzip -l dist/*.whl | grep -E 'svengers/extract/_cscan\.cpython-[^ ]+\.so$'
+          tar tzf dist/*.tar.gz | grep -E 'src/svengers/extract/_cscan\.pyx$'
       - name: GitHub release
         uses: softprops/action-gh-release@v3
         with:
@@ -49,6 +53,9 @@ jobs:
       - name: Smoke test
         run: |
           docker run --rm ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} --version
+          # the compiled scan (built in the image's builder stage) loads against its pysam
+          docker run --rm --entrypoint micromamba ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} \
+            run -n base python -c "import svengers.extract.cscan"
           # sha256 of the model files, and the portable models against the pickles, bit for bit
           docker run --rm ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} \
             model verify /opt/svengers/models/v15
