@@ -5,6 +5,10 @@
 Development branch of the improvement plan; method changes land here and are listed by
 milestone.
 
+Pre-release **3.0.0.dev1** (2026-12-02): `dev/3.0` as of M2 (store schema 0.8, PoN 0.3, Cython
+scan), published as `ghcr.io/bourgeron-lab/svengers:3.0.0.dev1` for the ghfc-ngs pilot. Calls
+and filters are those of 2.8.0; not for production cohorts.
+
 - **Portable filter models** (M1): `models/v15` and `models/v12b` now ship
   `model_{del,dup}.npz` + `.json` (tree node arrays, baseline, isotonic thresholds), read
   with numpy alone, no pickle and no scikit-learn; scores are bit for bit those of the
