@@ -21,6 +21,14 @@ and filters are those of 2.8.0; not for production cohorts.
   `svengers train` writes both formats. `svengers filter` no longer imports scikit-learn.
   The pickles stay next to the new files for now. Tests: `tests/test_model_portable.py`.
   Format and verification: [docs/MODEL.md](docs/MODEL.md#model-files).
+- **Reference caches on shared storage**: the GC/N and mappability caches in
+  `--resources` are no longer renamed over an existing file. A replacement made the
+  reads of jobs holding the old file open fail with "Stale file handle" on NFS (four
+  Platinum benchmark jobs starting together on an empty resources directory); the
+  first finished copy now stays (`os.link`, atomic, no replace), and temporary names
+  are unique across nodes, not only per PID.
+- **Benchmark**: the HG002 evaluation job creates `hg002/eval/` before writing its
+  logs there (every `bench compare` failed on the first run of a tag).
 - **Mappability per bin** (M2, design D-B1). New `[reference] mappability_bedgraph`: a
   GenMap bedGraph (k 100, E 2) of the reference FASTA, recipe in step 5 of
   `workflows/build_grch38_resources.sh`. When set, `call` caches per bin the mean GenMap
