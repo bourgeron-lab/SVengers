@@ -12,3 +12,7 @@ dependencies:
   - c-compiler=2.0      # gcc 15 (the lock's libgcc is 16.2)
   - cython=3.3.2
   - setuptools=84.2.1
+  # zlib headers: with conda's compiler in the environment, pip builds of C
+  # extensions that include zlib.h (CI's truvari dependencies pyabpoa, pytabix)
+  # no longer see the system headers
+  - zlib
