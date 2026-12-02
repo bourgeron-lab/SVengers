@@ -1,4 +1,4 @@
-"""Compiled per-read helpers of the CRAM scan (Cython, ``_cscan.pyx``).
+"""The compiled per-read loop of the CRAM scan and its helpers (Cython, ``_cscan.pyx``).
 
 The extension is required, not optional: there is no pure-Python fallback, so a scan
 never runs a different code path from the one tested. Importing this module fails with
@@ -39,5 +39,8 @@ PYSAM_BUILD_VERSION: str = _cscan.PYSAM_BUILD_VERSION
 FLAG_NAMES: tuple[str, ...] = _cscan.FLAG_NAMES
 clip_lengths = _cscan.clip_lengths
 count_flags = _cscan.count_flags
+scan_records = _cscan.scan_records
 
-__all__ = ["FLAG_NAMES", "PYSAM_BUILD_VERSION", "clip_lengths", "count_flags"]
+__all__ = [
+    "FLAG_NAMES", "PYSAM_BUILD_VERSION", "clip_lengths", "count_flags", "scan_records",
+]

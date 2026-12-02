@@ -12,6 +12,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# the per-read loops of the CRAM scan (ExtractConfig.scan_engine)
+SCAN_ENGINES = ("cython", "python")
+
 
 @dataclass(frozen=True)
 class ExtractConfig:
@@ -30,11 +33,20 @@ class ExtractConfig:
     # supplementary alignments of clipped reads (SA -> sa/): +20% CRAM decoding,
     # +10% scan time on a bwa-mem2 + samblaster CRAM; off, the store lacks both
     aux_evidence: bool = False
+    # the per-read loop of the CRAM scan: "cython" (compiled, svengers.extract._cscan)
+    # or "python" (the reference implementation, slower); same evidence bit for bit
+    scan_engine: str = "cython"
     insert_bin_size: int = 100       # bin size of the local insert-size track
     insert_fit_pairs: int = 1_000_000  # proper pairs used to fit the insert-size model
     insert_z_discordant: float = 4.0   # |insert - mu| > z*sigma => discordant
     max_discordant_insert: int = 10_000_000  # ignore pairs beyond this span (chromosome arms)
     baf_min_dp: int = 8              # minimum depth at a SNV site to use its BAF
+
+    def __post_init__(self) -> None:
+        if self.scan_engine not in SCAN_ENGINES:
+            raise ValueError(
+                f"[extract] scan_engine must be one of {SCAN_ENGINES}, not {self.scan_engine!r}"
+            )
 
 
 @dataclass(frozen=True)

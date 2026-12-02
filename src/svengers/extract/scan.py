@@ -40,7 +40,8 @@ from multiprocessing import get_context
 import numpy as np
 import pysam
 
-from ..config import ExtractConfig
+from ..config import SCAN_ENGINES, ExtractConfig
+from . import cscan
 from .store import (
     PE_DEL,
     PE_DUP,
@@ -173,6 +174,87 @@ def _mean_clip_qual(qualities, start: int, end: int) -> float:
     return float(sum(q) / max(len(q), 1))
 
 
+# Two per-record loops (SCAN_ENGINES, ``extract.scan_engine``) fill the same buffers:
+# "cython", the compiled loop of _cscan.scan_records (the default), and "python",
+# _scan_records_py below, the reference it is tested against bit for bit
+# (tests/test_scan_engines.py).
+
+# the Python loop bins its read starts and template midpoints once per this many
+# (module constants so that the tests can flush often)
+_DEPTH_FLUSH = 1_000_000
+_INSERT_FLUSH = 2_000_000
+
+
+@dataclass(frozen=True)
+class ScanParams:
+    """What the per-record loop of either engine reads, set once per contig."""
+
+    tid: int                    # the contig's index in the header
+    count_depth: bool
+    bin_size: int               # depth bins (read starts)
+    n_bins: int
+    ins_bin: int                # insert-size track bins
+    n_ins_bins: int
+    min_mapq_depth: int         # 1 << 30 without count_depth: no read is counted
+    min_mapq_ev: int
+    min_clip: int
+    min_clip_q: float
+    max_span: int
+    max_insert: float           # discordant threshold of the insert model
+    min_ins: int
+    min_cigar: int
+    merge_gap: int
+    aux: bool
+    # store codes, so that the compiled loop writes the store's own values
+    pe_del: int = PE_DEL
+    pe_dup: int = PE_DUP
+    pe_inv: int = PE_INV
+    pe_inter: int = PE_INTER
+    sr_left: int = SR_LEFT_CLIP
+    sr_right: int = SR_RIGHT_CLIP
+
+
+class ScanBuffers:
+    """The typed arrays both engines append to, one per output column.
+
+    Typed arrays, not lists: 1-4 bytes per value instead of a pointer and an
+    int object (a junction-dense contig has tens of millions of clips); the
+    clip and insertion sequences go to one byte blob with offsets (PackedSeqs).
+    """
+
+    def __init__(self) -> None:
+        self.pe_pos1 = array("I")
+        self.pe_pos2 = array("I")
+        self.pe_mate_tid = array("i")
+        self.pe_orient = array("B")
+        self.pe_mapq = array("B")
+        self.pe_strand = array("B")      # bit 0: this read reverse, bit 1: mate reverse
+        self.pe_mate_mapq = array("B")   # MQ tag, 255 = absent (aux only)
+        self.sa_pos = array("I")         # junction position of the clip, as sr/pos
+        self.sa_side = array("B")
+        self.sa_tid = array("i")
+        self.sa_apos = array("I")
+        self.sa_strand = array("B")
+        self.sa_mapq = array("B")
+        self.oea_pos = array("I")
+        self.oea_strand = array("B")     # 1 = the mapped read is reverse
+        self.oea_mapq = array("B")
+        self.sr_pos = array("I")
+        self.sr_side = array("B")
+        self.sr_mapq = array("B")
+        self.sr_cliplen = array("H")
+        self.sr_blob = bytearray()
+        self.sr_end = array("Q", [0])    # sequence i is sr_blob[sr_end[i]:sr_end[i + 1]]
+        self.cig_pos = array("I")
+        self.cig_len = array("I")
+        self.cig_end = array("I")        # reference end of the merged D run
+        self.cig_net = array("i")        # sum of D minus sum of I inside the run
+        self.ins_pos = array("I")        # CIGAR insertions >= min_cigar_ins
+        self.ins_len = array("I")
+        self.ins_blob = bytearray()
+        self.ins_end = array("Q", [0])   # inserted bases i: ins_blob[ins_end[i]:ins_end[i + 1]]
+
+
 def scan_contig(
     cram: str,
     fasta: str,
@@ -181,62 +263,19 @@ def scan_contig(
     insert: InsertModel,
     config: ExtractConfig,
     count_depth: bool = True,
+    engine: str | None = None,
 ) -> ContigEvidence:
     """One contig's evidence. ``count_depth=False`` (depth from a bedgraph):
-    the read-start depth is not counted and ``depth`` comes back empty."""
+    the read-start depth is not counted and ``depth`` comes back empty.
+    ``engine``: "cython" or "python" (SCAN_ENGINES), default
+    ``config.scan_engine``; both give the same evidence, bit for bit."""
+    engine = config.scan_engine if engine is None else engine
+    if engine not in SCAN_ENGINES:
+        raise ValueError(f"extract.scan_engine must be one of {SCAN_ENGINES}, not {engine!r}")
     bin_size = config.bin_size
     n_bins = -(-contig_length // bin_size)
-    # read starts per bin, counted in buffers (an int per read, binned once
-    # per million): the same counts as one float32 += 1 per read
+    # read starts per bin: the same counts as one float32 += 1 per read
     depth_n = np.zeros(n_bins if count_depth else 0, dtype=np.int64)
-    buf_start: list[int] = []
-
-    max_insert = insert.discordant_threshold(config.insert_z_discordant)
-    min_mapq_ev = config.min_mapq_evidence
-    # a read below this MAPQ is not counted in the depth
-    min_mapq_depth = config.min_mapq_depth if count_depth else 1 << 30
-    min_clip = config.min_clip_len
-    min_clip_q = config.min_clip_baseq
-    max_span = config.max_discordant_insert
-
-    # typed arrays, not lists: 1-4 bytes per value instead of a pointer and
-    # an int object (a junction-dense contig has tens of millions of clips);
-    # the clip sequences go to one byte blob with offsets (PackedSeqs)
-    pe_pos1 = array("I")
-    pe_pos2 = array("I")
-    pe_mate_tid = array("i")
-    pe_orient = array("B")
-    pe_mapq = array("B")
-    pe_strand = array("B")      # bit 0: this read reverse, bit 1: mate reverse
-    aux = config.aux_evidence
-    pe_mate_mapq = array("B")   # MQ tag, 255 = absent (aux only)
-    sa_pos = array("I")         # junction position of the clip, as sr/pos
-    sa_side = array("B")
-    sa_tid = array("i")
-    sa_apos = array("I")
-    sa_strand = array("B")
-    sa_mapq = array("B")
-    oea_pos = array("I")
-    oea_strand = array("B")     # 1 = the mapped read is reverse
-    oea_mapq = array("B")
-    sr_pos = array("I")
-    sr_side = array("B")
-    sr_mapq = array("B")
-    sr_cliplen = array("H")
-    sr_blob = bytearray()
-    sr_end = array("Q", [0])        # sequence i is sr_blob[sr_end[i]:sr_end[i + 1]]
-    cig_pos = array("I")
-    cig_len = array("I")
-    cig_end = array("I")        # reference end of the merged D run
-    cig_net = array("i")        # sum of D minus sum of I inside the run
-    ins_pos = array("I")        # CIGAR insertions >= min_cigar_ins
-    ins_len = array("I")
-    ins_blob = bytearray()
-    ins_end = array("Q", [0])   # inserted bases i: ins_blob[ins_end[i]:ins_end[i + 1]]
-    min_ins = config.min_cigar_ins
-    min_cigar = config.min_cigar_sv
-    merge_gap = config.cigar_merge_gap
-
     # local insert-size track: mean template length of spanning proper pairs
     # per small bin — the collective shift detects sub-insert deletions that
     # leave no clean junction (VNTR contractions)
@@ -244,6 +283,153 @@ def scan_contig(
     n_ins_bins = -(-contig_length // ins_bin)
     ins_sum = np.zeros(n_ins_bins, dtype=np.float64)
     ins_n = np.zeros(n_ins_bins, dtype=np.uint32)
+    aux = config.aux_evidence
+    buf = ScanBuffers()
+
+    with _open_reads(cram, fasta, aux) as af:
+        params = ScanParams(
+            tid=af.get_tid(contig),
+            count_depth=count_depth,
+            bin_size=bin_size,
+            n_bins=len(depth_n),
+            ins_bin=ins_bin,
+            n_ins_bins=n_ins_bins,
+            # a read below this MAPQ is not counted in the depth
+            min_mapq_depth=config.min_mapq_depth if count_depth else 1 << 30,
+            min_mapq_ev=config.min_mapq_evidence,
+            min_clip=config.min_clip_len,
+            min_clip_q=config.min_clip_baseq,
+            max_span=config.max_discordant_insert,
+            max_insert=insert.discordant_threshold(config.insert_z_discordant),
+            min_ins=config.min_cigar_ins,
+            min_cigar=config.min_cigar_sv,
+            merge_gap=config.cigar_merge_gap,
+            aux=aux,
+        )
+        tids = {name: i for i, name in enumerate(af.references)}
+        if engine == "cython":
+            n_reads = cscan.scan_records(
+                af, contig, params, buf, tids, depth_n, ins_sum, ins_n,
+                _mate_mapq, _first_sa,
+            )
+        else:
+            n_reads = _scan_records_py(af, contig, params, buf, tids, depth_n, ins_sum, ins_n)
+
+    b = buf
+    pe = {
+        "pos1": _np(b.pe_pos1, np.uint32),
+        "pos2": _np(b.pe_pos2, np.uint32),
+        "mate_tid": _np(b.pe_mate_tid, np.int32),
+        "orient": _np(b.pe_orient, np.uint8),
+        "mapq": _np(b.pe_mapq, np.uint8),
+        "strand": _np(b.pe_strand, np.uint8),
+    }
+    sa = None
+    if aux:
+        pe["mate_mapq"] = _np(b.pe_mate_mapq, np.uint8)
+        sa = {
+            "pos": _np(b.sa_pos, np.uint32),
+            "side": _np(b.sa_side, np.uint8),
+            "sa_tid": _np(b.sa_tid, np.int32),
+            "sa_pos": _np(b.sa_apos, np.uint32),
+            "sa_strand": _np(b.sa_strand, np.uint8),
+            "sa_mapq": _np(b.sa_mapq, np.uint8),
+        }
+    return ContigEvidence(
+        contig=contig,
+        depth=depth_n.astype(np.float32),
+        pe=pe,
+        sa=sa,
+        sr={
+            "pos": _np(b.sr_pos, np.uint32),
+            "side": _np(b.sr_side, np.uint8),
+            "mapq": _np(b.sr_mapq, np.uint8),
+            "cliplen": _np(b.sr_cliplen, np.uint16),
+        },
+        sr_seq=PackedSeqs(_np(b.sr_end, np.uint64), np.frombuffer(b.sr_blob, dtype=np.uint8)),
+        cig={
+            "pos": _np(b.cig_pos, np.uint32),
+            "svlen": _np(b.cig_len, np.uint32),
+            "end": _np(b.cig_end, np.uint32),
+            "net": _np(b.cig_net, np.int32),
+        },
+        ins={"sum": ins_sum.astype(np.float32), "n": ins_n},
+        cig_ins={"pos": _np(b.ins_pos, np.uint32), "len": _np(b.ins_len, np.uint32)},
+        cig_ins_seq=PackedSeqs(
+            _np(b.ins_end, np.uint64), np.frombuffer(b.ins_blob, dtype=np.uint8)
+        ),
+        oea={
+            "pos": _np(b.oea_pos, np.uint32),
+            "strand": _np(b.oea_strand, np.uint8),
+            "mapq": _np(b.oea_mapq, np.uint8),
+        },
+        n_reads=n_reads,
+    )
+
+
+def _scan_records_py(
+    af: pysam.AlignmentFile,
+    contig: str,
+    p: ScanParams,
+    b: ScanBuffers,
+    tids: dict[str, int],
+    depth_n: np.ndarray,
+    ins_sum: np.ndarray,
+    ins_n: np.ndarray,
+) -> int:
+    """The per-record loop in Python (``extract.scan_engine = "python"``): the
+    reference of the compiled loop (_cscan.scan_records), which must fill the
+    same buffers, depth and insert track bit for bit. Returns ``n_reads``."""
+    tid = p.tid
+    bin_size = p.bin_size
+    n_bins = p.n_bins
+    # read starts per bin, counted in buffers (an int per read, binned once
+    # per million): the same counts as one float32 += 1 per read
+    buf_start: list[int] = []
+
+    max_insert = p.max_insert
+    min_mapq_ev = p.min_mapq_ev
+    min_mapq_depth = p.min_mapq_depth
+    min_clip = p.min_clip
+    min_clip_q = p.min_clip_q
+    max_span = p.max_span
+    aux = p.aux
+
+    pe_pos1 = b.pe_pos1
+    pe_pos2 = b.pe_pos2
+    pe_mate_tid = b.pe_mate_tid
+    pe_orient = b.pe_orient
+    pe_mapq = b.pe_mapq
+    pe_strand = b.pe_strand
+    pe_mate_mapq = b.pe_mate_mapq
+    sa_pos = b.sa_pos
+    sa_side = b.sa_side
+    sa_tid = b.sa_tid
+    sa_apos = b.sa_apos
+    sa_strand = b.sa_strand
+    sa_mapq = b.sa_mapq
+    oea_pos = b.oea_pos
+    oea_strand = b.oea_strand
+    oea_mapq = b.oea_mapq
+    sr_pos = b.sr_pos
+    sr_side = b.sr_side
+    sr_mapq = b.sr_mapq
+    sr_cliplen = b.sr_cliplen
+    sr_blob = b.sr_blob
+    sr_end = b.sr_end
+    cig_pos = b.cig_pos
+    cig_len = b.cig_len
+    cig_end = b.cig_end
+    cig_net = b.cig_net
+    ins_pos = b.ins_pos
+    ins_len = b.ins_len
+    ins_blob = b.ins_blob
+    ins_end = b.ins_end
+    min_ins = p.min_ins
+    min_cigar = p.min_cigar
+    merge_gap = p.merge_gap
+
+    ins_bin = p.ins_bin
     buf_mid: list[int] = []
     buf_tlen: list[int] = []
 
@@ -265,244 +451,196 @@ def scan_contig(
     # flag tests below: what is left after the always-skipped flags
     paired_mate_mapped = _PAIRED | _MATE_UNMAPPED
     proper = _PAIRED | _PROPER_PAIR
+    sr_left, sr_right = p.sr_left, p.sr_right
 
     n_reads = 0
-    with _open_reads(cram, fasta, aux) as af:
-        tid = af.get_tid(contig)
-        tids = {name: i for i, name in enumerate(af.references)}
-        for rec in af.fetch(contig):
-            flag = rec.flag
-            if flag & _SKIP_ALWAYS:
-                continue
-            n_reads += 1
-            if flag & _SUPPLEMENTARY:
-                continue  # counted, no depth/clip/insert/pair evidence
-            mapq = rec.mapping_quality
-            pos = rec.reference_start
+    for rec in af.fetch(contig):
+        flag = rec.flag
+        if flag & _SKIP_ALWAYS:
+            continue
+        n_reads += 1
+        if flag & _SUPPLEMENTARY:
+            continue  # counted, no depth/clip/insert/pair evidence
+        mapq = rec.mapping_quality
+        pos = rec.reference_start
 
-            # ---- depth (primary only)
-            if mapq >= min_mapq_depth:
-                buf_start.append(pos)
-                if len(buf_start) >= 1_000_000:
-                    _flush_depth_buffer()
+        # ---- depth (primary only)
+        if mapq >= min_mapq_depth:
+            buf_start.append(pos)
+            if len(buf_start) >= _DEPTH_FLUSH:
+                _flush_depth_buffer()
 
-            if mapq < min_mapq_ev:
-                continue
+        if mapq < min_mapq_ev:
+            continue
 
-            # ---- split reads: soft clips on primary alignments. The CIGAR
-            # string is cheaper than its tuples: most reads have no soft clip,
-            # deletion or insertion, and give nothing here
-            cs = rec.cigarstring
-            if cs and ("S" in cs or "D" in cs or "I" in cs):
-                cigar = rec.cigartuples
-                op0, len0 = cigar[0]
-                if op0 == 4 and len0 >= min_clip:  # leading soft clip
-                    if _mean_clip_qual(rec.query_qualities, 0, len0) >= min_clip_q:
-                        sr_pos.append(pos)
-                        sr_side.append(SR_LEFT_CLIP)
-                        sr_mapq.append(mapq)
-                        sr_cliplen.append(min(len0, 65535))
-                        seq = rec.query_sequence
-                        if seq:
-                            sr_blob += seq[:len0].encode()
-                        sr_end.append(len(sr_blob))
-                # CIGAR walk over reads of 3+ operations (an indel has
-                # aligned bases on both sides).
-                # Large deletions (op 2 = D): nearby D ops within one read are
-                # merged into one run — aligners often fragment one
-                # VNTR-contraction deletion into several gaps. A D joins the
-                # run when it starts at most merge_gap reference bases after
-                # the run's end. Per run: start, sum of D (svlen), reference
-                # end (after its last D) and net length = sum of D minus the
-                # I bases between its first and its last D (an I after the
-                # last D is not in the run).
-                # Large insertions (op 1 = I): each I op >= min_cigar_ins on
-                # its own (no merging), at the reference position of the next
-                # reference base, with its inserted bases.
-                if len(cigar) > 2:
-                    ref_cursor = pos
-                    qry_cursor = 0              # index in query_sequence
-                    run_start, run_len, run_end = -1, 0, -1
-                    run_ins = 0                 # I bases inside the current run
-                    gap_ins = 0                 # I bases since the run's last D
-                    for op, oplen in cigar:
-                        if op == 2:  # D
-                            if run_start >= 0 and ref_cursor - run_end <= merge_gap:
-                                run_len += oplen
-                                run_ins += gap_ins
-                            else:
-                                if run_len >= min_cigar:
-                                    cig_pos.append(run_start)
-                                    cig_len.append(run_len)
-                                    cig_end.append(run_end)
-                                    cig_net.append(run_len - run_ins)
-                                run_start, run_len, run_ins = ref_cursor, oplen, 0
-                            gap_ins = 0
-                            ref_cursor += oplen
-                            run_end = ref_cursor
-                        elif op == 1:  # I: query only
-                            gap_ins += oplen
-                            if oplen >= min_ins:
-                                ins_pos.append(ref_cursor)
-                                ins_len.append(oplen)
-                                seq = rec.query_sequence
-                                if seq:
-                                    ins_blob += seq[qry_cursor : qry_cursor + oplen].encode()
-                                ins_end.append(len(ins_blob))
-                            qry_cursor += oplen
-                        elif op in (0, 7, 8):  # M, =, X: reference and query
-                            ref_cursor += oplen
-                            qry_cursor += oplen
-                        elif op == 3:  # N: reference only
-                            ref_cursor += oplen
-                        elif op == 4:  # S: query only (H, P: neither)
-                            qry_cursor += oplen
-                    if run_len >= min_cigar:
-                        cig_pos.append(run_start)
-                        cig_len.append(run_len)
-                        cig_end.append(run_end)
-                        cig_net.append(run_len - run_ins)
-                opn, lenn = cigar[-1]
-                if opn == 4 and lenn >= min_clip:  # trailing soft clip
-                    qlen = rec.query_length
-                    if (
-                        _mean_clip_qual(rec.query_qualities, qlen - lenn, qlen)
-                        >= min_clip_q
-                    ):
-                        sr_pos.append(rec.reference_end)
-                        sr_side.append(SR_RIGHT_CLIP)
-                        sr_mapq.append(mapq)
-                        sr_cliplen.append(min(lenn, 65535))
-                        seq = rec.query_sequence
-                        if seq:
-                            sr_blob += seq[qlen - lenn :].encode()
-                        sr_end.append(len(sr_blob))
-                # supplementary alignment (aux only): one row per primary
-                # read with an SA tag and a soft clip >= min_clip (no base
-                # quality test), keyed by its longer clip (left on a tie):
-                # side and junction position as in sr/
-                if aux:
-                    left = len0 if op0 == 4 else 0
-                    right = lenn if opn == 4 else 0
-                    if max(left, right) >= min_clip and rec.has_tag("SA"):
-                        stid, spos, sstrand, smapq = _first_sa(rec.get_tag("SA"), tids)
-                        if left >= right:
-                            sa_pos.append(pos)
-                            sa_side.append(SR_LEFT_CLIP)
+        # ---- split reads: soft clips on primary alignments. The CIGAR
+        # string is cheaper than its tuples: most reads have no soft clip,
+        # deletion or insertion, and give nothing here
+        cs = rec.cigarstring
+        if cs and ("S" in cs or "D" in cs or "I" in cs):
+            cigar = rec.cigartuples
+            op0, len0 = cigar[0]
+            if op0 == 4 and len0 >= min_clip:  # leading soft clip
+                if _mean_clip_qual(rec.query_qualities, 0, len0) >= min_clip_q:
+                    sr_pos.append(pos)
+                    sr_side.append(sr_left)
+                    sr_mapq.append(mapq)
+                    sr_cliplen.append(min(len0, 65535))
+                    seq = rec.query_sequence
+                    if seq:
+                        sr_blob += seq[:len0].encode()
+                    sr_end.append(len(sr_blob))
+            # CIGAR walk over reads of 3+ operations (an indel has
+            # aligned bases on both sides).
+            # Large deletions (op 2 = D): nearby D ops within one read are
+            # merged into one run — aligners often fragment one
+            # VNTR-contraction deletion into several gaps. A D joins the
+            # run when it starts at most merge_gap reference bases after
+            # the run's end. Per run: start, sum of D (svlen), reference
+            # end (after its last D) and net length = sum of D minus the
+            # I bases between its first and its last D (an I after the
+            # last D is not in the run).
+            # Large insertions (op 1 = I): each I op >= min_cigar_ins on
+            # its own (no merging), at the reference position of the next
+            # reference base, with its inserted bases.
+            if len(cigar) > 2:
+                ref_cursor = pos
+                qry_cursor = 0              # index in query_sequence
+                run_start, run_len, run_end = -1, 0, -1
+                run_ins = 0                 # I bases inside the current run
+                gap_ins = 0                 # I bases since the run's last D
+                for op, oplen in cigar:
+                    if op == 2:  # D
+                        if run_start >= 0 and ref_cursor - run_end <= merge_gap:
+                            run_len += oplen
+                            run_ins += gap_ins
                         else:
-                            sa_pos.append(rec.reference_end)
-                            sa_side.append(SR_RIGHT_CLIP)
-                        sa_tid.append(stid)
-                        sa_apos.append(spos)
-                        sa_strand.append(sstrand)
-                        sa_mapq.append(smapq)
-
-            # ---- local insert-size track (proper pairs, leftmost read)
-            if (flag & proper) == proper:
-                tlen = rec.template_length
-                if 0 < tlen < 100_000:
-                    buf_mid.append(pos + tlen // 2)
-                    buf_tlen.append(tlen)
-                    if len(buf_mid) >= 2_000_000:
-                        _flush_insert_buffer()
-
-            # ---- one end anchored: paired, mate unmapped (this read passed
-            # every filter of the discordant pairs above)
-            if (flag & paired_mate_mapped) == paired_mate_mapped:
-                oea_pos.append(pos)
-                oea_strand.append((flag >> 4) & 1)
-                oea_mapq.append(mapq)
-                continue
-
-            # ---- discordant pairs (record once, from the leftmost read)
-            if (flag & paired_mate_mapped) != _PAIRED:
-                continue
-            mate_tid = rec.next_reference_id
-            mate_pos = rec.next_reference_start
-            if mate_tid != tid:
-                if tid < mate_tid:  # record the pair once, from the lower tid
-                    pe_pos1.append(pos)
-                    pe_pos2.append(mate_pos)
-                    pe_mate_tid.append(mate_tid)
-                    pe_orient.append(PE_INTER)
-                    pe_mapq.append(mapq)
-                    pe_strand.append((flag >> 4) & 3)   # 0x10 -> bit 0, 0x20 -> bit 1
-                    if aux:
-                        pe_mate_mapq.append(_mate_mapq(rec))
-                continue
-            if pos > mate_pos or (pos == mate_pos and flag & _REVERSE):
-                continue  # rightmost read of the pair: already recorded
-            span = mate_pos - pos
-            if span > max_span:
-                continue
-            self_rev = bool(flag & _REVERSE)
-            mate_rev = bool(flag & _MATE_REVERSE)
-            if self_rev == mate_rev:
-                orient = PE_INV
-            elif self_rev and not mate_rev:
-                orient = PE_DUP  # everted: leftmost read is reverse (tandem dup)
-            elif span > max_insert:
-                orient = PE_DEL  # normal orientation, stretched insert
-            else:
-                continue  # concordant
-            pe_pos1.append(pos)
-            pe_pos2.append(mate_pos)
-            pe_mate_tid.append(mate_tid)
-            pe_orient.append(orient)
-            pe_mapq.append(mapq)
-            pe_strand.append((flag >> 4) & 3)
+                            if run_len >= min_cigar:
+                                cig_pos.append(run_start)
+                                cig_len.append(run_len)
+                                cig_end.append(run_end)
+                                cig_net.append(run_len - run_ins)
+                            run_start, run_len, run_ins = ref_cursor, oplen, 0
+                        gap_ins = 0
+                        ref_cursor += oplen
+                        run_end = ref_cursor
+                    elif op == 1:  # I: query only
+                        gap_ins += oplen
+                        if oplen >= min_ins:
+                            ins_pos.append(ref_cursor)
+                            ins_len.append(oplen)
+                            seq = rec.query_sequence
+                            if seq:
+                                ins_blob += seq[qry_cursor : qry_cursor + oplen].encode()
+                            ins_end.append(len(ins_blob))
+                        qry_cursor += oplen
+                    elif op in (0, 7, 8):  # M, =, X: reference and query
+                        ref_cursor += oplen
+                        qry_cursor += oplen
+                    elif op == 3:  # N: reference only
+                        ref_cursor += oplen
+                    elif op == 4:  # S: query only (H, P: neither)
+                        qry_cursor += oplen
+                if run_len >= min_cigar:
+                    cig_pos.append(run_start)
+                    cig_len.append(run_len)
+                    cig_end.append(run_end)
+                    cig_net.append(run_len - run_ins)
+            opn, lenn = cigar[-1]
+            if opn == 4 and lenn >= min_clip:  # trailing soft clip
+                qlen = rec.query_length
+                if (
+                    _mean_clip_qual(rec.query_qualities, qlen - lenn, qlen)
+                    >= min_clip_q
+                ):
+                    sr_pos.append(rec.reference_end)
+                    sr_side.append(sr_right)
+                    sr_mapq.append(mapq)
+                    sr_cliplen.append(min(lenn, 65535))
+                    seq = rec.query_sequence
+                    if seq:
+                        sr_blob += seq[qlen - lenn :].encode()
+                    sr_end.append(len(sr_blob))
+            # supplementary alignment (aux only): one row per primary
+            # read with an SA tag and a soft clip >= min_clip (no base
+            # quality test), keyed by its longer clip (left on a tie):
+            # side and junction position as in sr/
             if aux:
-                pe_mate_mapq.append(_mate_mapq(rec))
+                left = len0 if op0 == 4 else 0
+                right = lenn if opn == 4 else 0
+                if max(left, right) >= min_clip and rec.has_tag("SA"):
+                    stid, spos, sstrand, smapq = _first_sa(rec.get_tag("SA"), tids)
+                    if left >= right:
+                        sa_pos.append(pos)
+                        sa_side.append(sr_left)
+                    else:
+                        sa_pos.append(rec.reference_end)
+                        sa_side.append(sr_right)
+                    sa_tid.append(stid)
+                    sa_apos.append(spos)
+                    sa_strand.append(sstrand)
+                    sa_mapq.append(smapq)
+
+        # ---- local insert-size track (proper pairs, leftmost read)
+        if (flag & proper) == proper:
+            tlen = rec.template_length
+            if 0 < tlen < 100_000:
+                buf_mid.append(pos + tlen // 2)
+                buf_tlen.append(tlen)
+                if len(buf_mid) >= _INSERT_FLUSH:
+                    _flush_insert_buffer()
+
+        # ---- one end anchored: paired, mate unmapped (this read passed
+        # every filter of the discordant pairs above)
+        if (flag & paired_mate_mapped) == paired_mate_mapped:
+            oea_pos.append(pos)
+            oea_strand.append((flag >> 4) & 1)
+            oea_mapq.append(mapq)
+            continue
+
+        # ---- discordant pairs (record once, from the leftmost read)
+        if (flag & paired_mate_mapped) != _PAIRED:
+            continue
+        mate_tid = rec.next_reference_id
+        mate_pos = rec.next_reference_start
+        if mate_tid != tid:
+            if tid < mate_tid:  # record the pair once, from the lower tid
+                pe_pos1.append(pos)
+                pe_pos2.append(mate_pos)
+                pe_mate_tid.append(mate_tid)
+                pe_orient.append(p.pe_inter)
+                pe_mapq.append(mapq)
+                pe_strand.append((flag >> 4) & 3)   # 0x10 -> bit 0, 0x20 -> bit 1
+                if aux:
+                    pe_mate_mapq.append(_mate_mapq(rec))
+            continue
+        if pos > mate_pos or (pos == mate_pos and flag & _REVERSE):
+            continue  # rightmost read of the pair: already recorded
+        span = mate_pos - pos
+        if span > max_span:
+            continue
+        self_rev = bool(flag & _REVERSE)
+        mate_rev = bool(flag & _MATE_REVERSE)
+        if self_rev == mate_rev:
+            orient = p.pe_inv
+        elif self_rev and not mate_rev:
+            orient = p.pe_dup  # everted: leftmost read is reverse (tandem dup)
+        elif span > max_insert:
+            orient = p.pe_del  # normal orientation, stretched insert
+        else:
+            continue  # concordant
+        pe_pos1.append(pos)
+        pe_pos2.append(mate_pos)
+        pe_mate_tid.append(mate_tid)
+        pe_orient.append(orient)
+        pe_mapq.append(mapq)
+        pe_strand.append((flag >> 4) & 3)
+        if aux:
+            pe_mate_mapq.append(_mate_mapq(rec))
 
     _flush_depth_buffer()
     _flush_insert_buffer()
-    pe = {
-        "pos1": _np(pe_pos1, np.uint32),
-        "pos2": _np(pe_pos2, np.uint32),
-        "mate_tid": _np(pe_mate_tid, np.int32),
-        "orient": _np(pe_orient, np.uint8),
-        "mapq": _np(pe_mapq, np.uint8),
-        "strand": _np(pe_strand, np.uint8),
-    }
-    sa = None
-    if aux:
-        pe["mate_mapq"] = _np(pe_mate_mapq, np.uint8)
-        sa = {
-            "pos": _np(sa_pos, np.uint32),
-            "side": _np(sa_side, np.uint8),
-            "sa_tid": _np(sa_tid, np.int32),
-            "sa_pos": _np(sa_apos, np.uint32),
-            "sa_strand": _np(sa_strand, np.uint8),
-            "sa_mapq": _np(sa_mapq, np.uint8),
-        }
-    return ContigEvidence(
-        contig=contig,
-        depth=depth_n.astype(np.float32),
-        pe=pe,
-        sa=sa,
-        sr={
-            "pos": _np(sr_pos, np.uint32),
-            "side": _np(sr_side, np.uint8),
-            "mapq": _np(sr_mapq, np.uint8),
-            "cliplen": _np(sr_cliplen, np.uint16),
-        },
-        sr_seq=PackedSeqs(_np(sr_end, np.uint64), np.frombuffer(sr_blob, dtype=np.uint8)),
-        cig={
-            "pos": _np(cig_pos, np.uint32),
-            "svlen": _np(cig_len, np.uint32),
-            "end": _np(cig_end, np.uint32),
-            "net": _np(cig_net, np.int32),
-        },
-        ins={"sum": ins_sum.astype(np.float32), "n": ins_n},
-        cig_ins={"pos": _np(ins_pos, np.uint32), "len": _np(ins_len, np.uint32)},
-        cig_ins_seq=PackedSeqs(_np(ins_end, np.uint64), np.frombuffer(ins_blob, dtype=np.uint8)),
-        oea={
-            "pos": _np(oea_pos, np.uint32),
-            "strand": _np(oea_strand, np.uint8),
-            "mapq": _np(oea_mapq, np.uint8),
-        },
-        n_reads=n_reads,
-    )
+    return n_reads
 
 
 def _np(values: array, dtype) -> np.ndarray:
