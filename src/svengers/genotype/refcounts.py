@@ -128,3 +128,35 @@ def ref_counts(span: RefTrack | None, gap: RefTrack | None, start: int, end: int
     reads = span.at(s) + span.at(e)
     pairs = (gap.at(s) + gap.at(e)) if gap is not None else 0.0
     return RefCounts(reads=reads, pairs=pairs, start=s, end=e, refined=n)
+
+
+def store_tracks(store, contig: str) -> tuple[RefTrack | None, RefTrack | None]:
+    """The contig's ref/span and ref/gap tracks of an EvidenceStore (None, None on
+    a store without them)."""
+    meta = store.ref_tracks_meta()
+    if meta is None:
+        return None, None
+    span, gap = store.ref_span(contig), store.ref_gap(contig)
+    return (RefTrack(span["count"], int(meta["ref_span_stride"])) if span is not None else None,
+            RefTrack(gap["count"], int(meta["ref_gap_stride"])) if gap is not None else None)
+
+
+def junction_arrays(sr: dict, cig: dict) -> dict:
+    """The arrays `breakpoints` reads, from a store's (or ContigEvidence's) sr/cig
+    tables, sorted by position."""
+    order = np.argsort(sr["pos"], kind="stable")
+    return {
+        "sr_pos": np.asarray(sr["pos"], np.int64)[order],
+        "sr_side": np.asarray(sr["side"])[order],
+        "cig_pos": np.asarray(cig["pos"], np.int64),
+        "cig_svlen": np.asarray(cig["svlen"], np.int64),
+    }
+
+
+def annotate(call, span: RefTrack | None, gap: RefTrack | None, junc: dict | None) -> None:
+    """Set call.ref_reads / ref_pairs (left NaN when there is no reference channel)."""
+    if call.svtype not in ("DEL", "DUP"):
+        return
+    rc = ref_counts(span, gap, call.start, call.end, call.svtype, call.precise, junc)
+    if rc is not None:
+        call.ref_reads, call.ref_pairs = rc.reads, rc.pairs

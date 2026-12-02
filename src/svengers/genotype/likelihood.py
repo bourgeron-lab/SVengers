@@ -75,6 +75,31 @@ def _nb_loglik(count: int, mean: float, alpha: float) -> float:
     )
 
 
+def _bb_loglik(alt: int, total: int, p: float, kappa: float) -> float:
+    """Beta-binomial log-likelihood of `alt` alt observations among `total`
+    (alt + reference), mean alt fraction p, concentration kappa."""
+    if total <= 0:
+        return 0.0
+    p = min(max(p, 1e-6), 1 - 1e-6)
+    a, b = kappa * p, kappa * (1 - p)
+    return float(
+        gammaln(total + 1) - gammaln(alt + 1) - gammaln(total - alt + 1)
+        + betaln(alt + a, total - alt + b) - betaln(a, b)
+    )
+
+
+def alt_fraction(dosage: int, ploidy: int, svtype: str, rho: float,
+                 eps0: float, eps2: float) -> float:
+    """Expected alt / (alt + ref) of a genome with `dosage` alt copies of `ploidy`."""
+    if dosage <= 0:
+        return eps0
+    if svtype == "DUP":     # tandem: the duplicated haplotype keeps its reference junctions
+        return dosage * rho / (dosage * rho + ploidy)
+    if dosage >= ploidy:
+        return 1.0 - eps2
+    return dosage * rho / (dosage * rho + (ploidy - dosage))
+
+
 def _baf_loglik(
     vaf: np.ndarray, alt_dosage: int, svtype: str, ploidy: int, mismap: float = 0.01,
     concentration: float = 30.0,
@@ -144,6 +169,7 @@ class ContigData:
     mean_depth: float        # diploid-normalized units of the ratio denominator
     sigma0: float
     het_rate: float | None = None  # clear hets per bp on the contig; None: no paralog check
+    pair_min_size: int = 2**62   # smallest event the reference pair channel informs (5 insert sigmas)
     extra_sd: np.ndarray | None = None  # per-bin relative population spread (PoN variance mode)
 
 
@@ -185,6 +211,7 @@ class Genotyper:
         support = call.pe_support + call.sr_support + call.cig_support
         haploid_cov = data.mean_depth / 2.0
 
+        use_ref = self.config.ref_channel and not np.isnan(call.ref_reads)
         genotypes = self._genotypes(data.ploidy)
         logp = self._priors(data.ploidy).copy()
         # sub-bin dilution: a 100 bp event only shifts its 1 kb bin's depth by
@@ -198,16 +225,18 @@ class Genotyper:
                 baseline = data.ploidy / 2.0
                 diluted = baseline + (expected - baseline) * dilution
                 logp[i] += _ratio_loglik(ratio, diluted, data.sigma0, xsd)
-            # expected support by size class and genotype (GenotypeConfig): a
-            # haploid carrier (dosage 1 of 1) uses the 0/1 rate
-            if dosage == 0:
-                rate = self.config.mismap_rate * data.mean_depth
-                alpha = self.config.junction_overdispersion_ref
-            else:
-                per_unit, alpha = self.config.junction_params(call.size, dosage)
-                rate = per_unit * haploid_cov
-            # junction term only informs when junction evidence was collected
-            if call.source != "DEPTH" or support > 0:
+            if use_ref:
+                logp[i] += self._ref_loglik(call, dosage, data)
+            elif call.source != "DEPTH" or support > 0:
+                # negative binomial on the alt count (no reference channel):
+                # expected support by size class and genotype; a haploid
+                # carrier (dosage 1 of 1) uses the 0/1 rate
+                if dosage == 0:
+                    rate = self.config.mismap_rate * data.mean_depth
+                    alpha = self.config.junction_overdispersion_ref
+                else:
+                    per_unit, alpha = self.config.junction_params(call.size, dosage)
+                    rate = per_unit * haploid_cov
                 logp[i] += _nb_loglik(support, rate, alpha)
             logp[i] += self._baf_loglik_safe(hets, dosage, call.svtype, data.ploidy)
 
@@ -269,6 +298,23 @@ class Genotyper:
             call.mean_ratio = float(ratio.mean())
             call.n_bins = int(b1 - b0)
             call.masked_frac = float(sel_mask.mean())
+
+    def _ref_loglik(self, call: CNVCall, dosage: int, data: ContigData) -> float:
+        """Beta-binomial junction term on alt / (alt + reference), reads and
+        (for events of at least `pair_min_size`) pairs."""
+        c = self.config
+        ll = 0.0
+        channels = [("reads", call.sr_support + call.cig_support, call.ref_reads)]
+        if call.size >= data.pair_min_size:
+            channels.append(("pairs", call.pe_support, call.ref_pairs))
+        for name, alt, ref in channels:
+            total = int(round(alt + ref))
+            if total <= 0:
+                continue
+            rho, kappa, eps2 = c.ref_params(call.size, name)
+            p = alt_fraction(dosage, data.ploidy, call.svtype, rho, c.ref_eps0, eps2)
+            ll += _bb_loglik(int(alt), max(total, int(alt)), p, kappa)
+        return ll
 
     def _paralog_dense(self, n_het: int, length: int, het_rate: float | None) -> bool:
         """More hets than a diploid stretch of this length yields: they come

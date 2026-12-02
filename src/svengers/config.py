@@ -203,6 +203,37 @@ class GenotypeConfig:
     # like noise at a reference site; the 155 null sites of the HG002 fit are
     # too few to fit it (A0 recalibrates the carrier side only).
     junction_overdispersion_ref: float = 0.75
+    # Reference-allele channel (store schema 0.8, design A1, 2.3): where the
+    # store has ref/span and ref/gap and a breakpoint can be placed, the junction
+    # term is a beta-binomial on alt / (alt + ref), per channel (reads: SR + CG
+    # against ref/span; pairs: PE against ref/gap, for events of at least
+    # ref_pair_min_sigma insert sigmas and ref_pair_min_bp), instead of the
+    # negative binomial above (which stays the fallback). The alt fraction of a
+    # carrier with d of p copies is d rho / (d rho + p - d) for a deletion
+    # (1 - eps2 when d = p) and d rho / (d rho + p) for a tandem duplication (its
+    # reference junctions stay); ref_eps0 at 0/0. rho (alt per ref efficiency),
+    # kappa (concentration) and eps2 by size class of junction_size_edges.
+    # Fitted on HG002 (decision D-A7): reads and pairs counted from the
+    # production-path store at the 10,732 autosomal GIAB v5.0q deletions of the
+    # benchmark regions and 264 null sites, breakpoints refined to the genome's
+    # pileup (61 % both, 20 % one), maximum likelihood per class (2026-12-02).
+    # Below 300 bp a 1/1 carrier keeps 35-47 % "reference" reads at its
+    # breakpoints (deletions in tandem repeats), hence the large eps2 there and
+    # the low kappa everywhere. On the junction term alone (flat prior), carrier
+    # genotype accuracy: reads 0.48 / 0.53 / 0.81 / 0.80 / 0.75 against 0.45 /
+    # 0.47 / 0.64 / 0.71 / 0.55 for the negative binomial; pairs 0.88 (1-5 kb),
+    # 0.79 (>= 5 kb), useless below 1 kb (a short deletion's alt pairs look
+    # concordant), hence ref_pair_min_bp.
+    ref_channel: bool = True
+    ref_rho_reads: tuple[float, ...] = (0.60, 0.54, 0.62, 0.43, 0.42)
+    ref_kappa_reads: tuple[float, ...] = (1.7, 1.9, 2.3, 2.7, 1.4)
+    ref_eps2_reads: tuple[float, ...] = (0.467, 0.354, 0.096, 0.095, 0.115)
+    ref_rho_pairs: tuple[float, ...] = (0.77, 0.77, 0.77, 0.77, 0.58)
+    ref_kappa_pairs: tuple[float, ...] = (4.7, 4.7, 4.7, 4.7, 1.8)
+    ref_eps2_pairs: tuple[float, ...] = (0.019, 0.019, 0.019, 0.019, 0.042)
+    ref_eps0: float = 0.02
+    ref_pair_min_sigma: float = 5.0
+    ref_pair_min_bp: int = 1000
     baf_overdispersion: float = 50.0  # beta-binomial concentration for BAF terms
     het_prior: float = 1e-4          # prior P(0/1) at a random locus
     hom_prior: float = 1e-6          # prior P(1/1)
@@ -235,6 +266,10 @@ class GenotypeConfig:
                 f"[genotype] junction_rate_het, junction_rate_hom and junction_overdispersion "
                 f"need {n} values (one per size class of junction_size_edges)"
             )
+        for name in ("ref_rho_reads", "ref_kappa_reads", "ref_eps2_reads", "ref_rho_pairs",
+                     "ref_kappa_pairs", "ref_eps2_pairs"):
+            if len(getattr(self, name)) != n:
+                raise ValueError(f"[genotype] {name} needs {n} values (one per size class)")
         if list(self.junction_size_edges) != sorted(self.junction_size_edges):
             raise ValueError("[genotype] junction_size_edges must be increasing")
 
@@ -245,6 +280,15 @@ class GenotypeConfig:
         rate = (self.junction_rate_hom if dosage >= 2 else self.junction_rate_het)[k]
         alpha = self.junction_overdispersion
         return float(rate), float(alpha if isinstance(alpha, (int, float)) else alpha[k])
+
+    def ref_params(self, size: int, channel: str) -> tuple[float, float, float]:
+        """(rho, kappa, eps2) of the beta-binomial for `channel` ("reads" or "pairs")."""
+        k = bisect.bisect_right(self.junction_size_edges, size)
+        if channel == "reads":
+            return (float(self.ref_rho_reads[k]), float(self.ref_kappa_reads[k]),
+                    float(self.ref_eps2_reads[k]))
+        return (float(self.ref_rho_pairs[k]), float(self.ref_kappa_pairs[k]),
+                float(self.ref_eps2_pairs[k]))
 
 
 @dataclass(frozen=True)

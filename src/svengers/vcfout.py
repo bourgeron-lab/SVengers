@@ -60,6 +60,8 @@ FORMAT_DEFS = [
     ("IZ", "1", "Float", "Insert-size-shift z-score (INSERT-source calls)"),
     ("IP", "1", "Integer", "Spanning proper pairs behind the insert-shift estimate"),
     ("BAFN", "1", "Integer", "Informative het sites within the call"),
+    ("RR", "1", "Integer", "Reference reads spanning the two breakpoints (store ref/span)"),
+    ("RP", "1", "Integer", "Reference pairs spanning the two breakpoints (store ref/gap)"),
     ("BAFDEV", "1", "Float", "Mean absolute deviation of het VAF from 0.5"),
 ]
 
@@ -207,6 +209,9 @@ def write_vcf(
                 fmt["IZ"] = round(call.ins_z, 2)
                 fmt["IP"] = call.ins_pairs
             fmt["BAFN"] = call.baf_n
+            if not math.isnan(call.ref_reads):
+                fmt["RR"] = int(round(call.ref_reads))
+                fmt["RP"] = int(round(call.ref_pairs))
             if not math.isnan(call.baf_dev):
                 fmt["BAFDEV"] = round(call.baf_dev, 4)
             out.write(rec)

@@ -34,6 +34,11 @@ class CNVCall:
     cipos: tuple[int, int] = (0, 0)
     ciend: tuple[int, int] = (0, 0)
     precise: bool = False
+    # reference-allele evidence (store schema 0.8): reads and concordant pairs
+    # spanning the breakpoints (svengers.genotype.refcounts); NaN = no reference
+    # channel (older store, or no breakpoint this genome can place)
+    ref_reads: float = float("nan")
+    ref_pairs: float = float("nan")
 
     # BAF evidence
     baf_n: int = 0          # informative het sites inside the call
