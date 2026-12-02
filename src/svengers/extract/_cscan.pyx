@@ -15,6 +15,7 @@ from cpython cimport array
 from cpython.bytearray cimport PyByteArray_AS_STRING, PyByteArray_GET_SIZE, PyByteArray_Resize
 from cpython.object cimport Py_SIZE
 from cpython.unicode cimport PyUnicode_DecodeASCII
+from libc.math cimport fabs
 from libc.stdint cimport int8_t, int16_t, int32_t, int64_t, uint8_t, uint16_t, uint32_t, uint64_t
 
 from pysam.libcalignedsegment cimport AlignedSegment, makeAlignedSegment
@@ -185,6 +186,10 @@ cdef struct ScanParams:
     double min_ins, min_cigar, merge_gap
     bint aux
     uint8_t pe_del, pe_dup, pe_inv, pe_inter, sr_left, sr_right
+    # all-MAPQ read starts, reference-track grids (scan.ScanParams has their meaning)
+    bint count_allmq, mate_rule_mc
+    int64_t allmq_bin, n_allmq_bins, span_stride, span_anchor, n_span, gap_stride, n_gap
+    double gap_mu, gap_max_dev, mate_min_span
 
 
 cdef double _num(object value, str name) except? -1:
@@ -535,18 +540,173 @@ cdef int _push_sa(bam1_t *b, header, dict tids, first_sa, int64_t pos, uint32_t 
     return 0
 
 
+cdef int _mate_mapq_ok(bam1_t *b, header, mate_mapq, double min_mapq_ev,
+                       object min_mapq_ev_obj) except -1:
+    """``scan._mate_mapq(rec) >= min_mapq_evidence`` (1 or 0): integer MQ tags read
+    here, any other form through ``mate_mapq`` on an AlignedSegment, as in Python."""
+    cdef uint8_t *t
+    cdef int64_t v
+    cdef int status = find_aux(b, c'M', c'Q', &t)
+    if status == AUX_ABSENT:
+        return 255 >= min_mapq_ev
+    if status == AUX_FOUND and aux_int(t, &v) and v >= 0:
+        return (v if v < 255 else 255) >= min_mapq_ev
+    return 1 if mate_mapq(makeAlignedSegment(b, header)) >= min_mapq_ev_obj else 0
+
+
+cdef inline int cigar_op_code(uint8_t c) noexcept nogil:
+    """The BAM code of a CIGAR operation letter among MIDNSHP=X, -1 for any other."""
+    if c == c'M':
+        return 0
+    if c == c'I':
+        return 1
+    if c == c'D':
+        return 2
+    if c == c'N':
+        return 3
+    if c == c'S':
+        return 4
+    if c == c'H':
+        return 5
+    if c == c'P':
+        return 6
+    if c == c'=':
+        return 7
+    if c == c'X':
+        return 8
+    return -1
+
+
+cdef int cigar_text_feature(const uint8_t *z, ScanParams *p) noexcept nogil:
+    """scan._cigar_string_feature on a NUL-terminated string: 1 a junction feature,
+    0 none, -1 not a CIGAR string; -2 for a string with a non-ASCII byte (left to
+    Python, which decodes the tag)."""
+    cdef Py_ssize_t k = 0
+    cdef Py_ssize_t n_ops = 0
+    cdef int digits = 0
+    cdef int op, first_op = -1, last_op = -1
+    cdef int64_t n = 0, first_len = 0, last_len = 0
+    cdef int64_t ref_cursor, run_len, run_end
+    cdef uint8_t c
+    # pass 1: the grammar (1-9 digits then one of MIDNSHP=X), first and last operations
+    while z[k] != 0:
+        c = z[k]
+        if c >= 0x80:
+            return -2
+        k += 1
+    k = 0
+    while z[k] != 0:
+        c = z[k]
+        k += 1
+        if c >= c'0' and c <= c'9':
+            digits += 1
+            if digits > 9:
+                return -1
+            n = n * 10 + (c - c'0')
+            continue
+        op = cigar_op_code(c)
+        if op < 0 or digits == 0:
+            return -1
+        if n_ops == 0:
+            first_op = op
+            first_len = n
+        last_op = op
+        last_len = n
+        n_ops += 1
+        digits = 0
+        n = 0
+    if digits or n_ops == 0:
+        return -1
+    if (first_op == 4 and first_len >= p.min_clip) or (last_op == 4 and last_len >= p.min_clip):
+        return 1
+    if n_ops <= 2:
+        return 0
+    # pass 2: merged D runs and I operations (the string is known to be well formed)
+    ref_cursor = 0
+    run_len = 0
+    run_end = -1
+    k = 0
+    n = 0
+    while z[k] != 0:
+        c = z[k]
+        k += 1
+        if c >= c'0' and c <= c'9':
+            n = n * 10 + (c - c'0')
+            continue
+        op = cigar_op_code(c)
+        if op == 2:
+            if run_end >= 0 and ref_cursor - run_end <= p.merge_gap:
+                run_len += n
+            else:
+                run_len = n
+            if run_len >= p.min_cigar:
+                return 1
+            ref_cursor += n
+            run_end = ref_cursor
+        elif op == 1:
+            if n >= p.min_ins:
+                return 1
+        elif op == 0 or op == 3 or op == 7 or op == 8:
+            ref_cursor += n
+        n = 0
+    return 0
+
+
+cdef int _mate_cigar(bam1_t *b, header, mate_cigar_feature, params,
+                     ScanParams *p) except -3:
+    """scan._mate_cigar_feature(rec, params): 1, 0, or -1 without a usable MC tag. The
+    common form (a Z tag of ASCII text) is read here; anything else through
+    ``mate_cigar_feature`` on an AlignedSegment, as in Python."""
+    cdef uint8_t *t
+    cdef int r
+    cdef int status = find_aux(b, c'M', c'C', &t)
+    if status == AUX_ABSENT:
+        return -1
+    if status == AUX_FOUND:
+        if t[0] != c'Z':
+            return -1
+        r = cigar_text_feature(t + 1, p)
+        if r != -2:
+            return r
+    return <int>mate_cigar_feature(makeAlignedSegment(b, header), params)
+
+
+cdef inline int span_block(int32_t[::1] diff, int64_t start, int64_t end,
+                           ScanParams *p) except -1:
+    """A read block [start, end) into the ref/span difference array: +1 at the first
+    grid point it spans by span_anchor on each side, -1 after the last (as Python's
+    ceil and floor divisions; a negative index fails as np.bincount does)."""
+    cdef int64_t lo, hi
+    if end - start < 2 * p.span_anchor + 1:
+        return 0
+    lo = -((-(start + p.span_anchor)) // p.span_stride)
+    hi = (end - 1 - p.span_anchor) // p.span_stride + 1
+    if hi > p.n_span:
+        hi = p.n_span
+    if lo < hi:
+        if lo < 0:
+            raise ValueError(f"read block at {start} before the first ref/span grid point")
+        diff[lo] += 1
+        diff[hi] -= 1
+    return 0
+
+
 def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids not None,
                  int64_t[::1] depth_n, double[::1] ins_sum, uint32_t[::1] ins_n,
-                 mate_mapq, first_sa):
+                 int64_t[::1] allmq_n, int32_t[::1] span_diff, int32_t[::1] gap_diff,
+                 mate_mapq, first_sa, mate_cigar_feature):
     """The per-record loop of scan_contig (svengers/extract/scan.py) in C.
 
     Iterates ``af.fetch(contig)`` with IteratorRowRegion.cnext, reads each record from
     its bam1_t and appends to ``buffers`` (scan.ScanBuffers: the same typed arrays and
     byte blobs, in the same order, as scan._scan_records_py), counts the read starts in
     ``depth_n`` and the proper pairs' template lengths in ``ins_sum`` and ``ins_n``.
-    ``params``: scan.ScanParams. ``mate_mapq`` and ``first_sa`` (scan._mate_mapq,
-    scan._first_sa) read the MQ and SA tags of the rare records whose tags are not in
-    their common form, through an AlignedSegment. Returns ``n_reads``.
+    Also the all-MAPQ read starts in ``allmq_n`` (with params.count_allmq) and the
+    reference tracks as grid difference arrays ``span_diff`` and ``gap_diff``.
+    ``params``: scan.ScanParams. ``mate_mapq``, ``first_sa`` and ``mate_cigar_feature``
+    (scan._mate_mapq, scan._first_sa, scan._mate_cigar_feature) read the MQ, SA and MC
+    tags of the rare records whose tags are not in their common form, through an
+    AlignedSegment. Returns ``n_reads``.
     """
     cdef ScanParams p
     p.tid = params.tid
@@ -574,6 +734,27 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
     p.pe_inter = params.pe_inter
     p.sr_left = params.sr_left
     p.sr_right = params.sr_right
+    p.count_allmq = bool(params.count_allmq)
+    p.allmq_bin = operator.index(params.allmq_bin)
+    p.n_allmq_bins = allmq_n.shape[0]
+    if p.allmq_bin <= 0:
+        raise ValueError("bin sizes must be positive")
+    if p.count_allmq and p.n_allmq_bins != operator.index(params.n_allmq_bins):
+        raise ValueError("allmq_n differs in length from params.n_allmq_bins")
+    p.span_stride = operator.index(params.span_stride)
+    p.span_anchor = operator.index(params.span_anchor)
+    p.gap_stride = operator.index(params.gap_stride)
+    if p.span_stride <= 0 or p.gap_stride <= 0 or p.span_anchor < 0:
+        raise ValueError("reference-track strides must be positive, the anchor >= 0")
+    p.n_span = operator.index(params.n_span)
+    p.n_gap = operator.index(params.n_gap)
+    if span_diff.shape[0] != p.n_span + 1 or gap_diff.shape[0] != p.n_gap + 1:
+        raise ValueError("a reference-track difference array is not its grid length + 1")
+    p.gap_mu = _num(params.gap_mu, "gap_mu")
+    p.gap_max_dev = _num(params.gap_max_dev, "gap_max_dev")
+    p.mate_rule_mc = bool(params.mate_rule_mc)
+    p.mate_min_span = _num(params.mate_min_span, "mate_min_span")
+    min_mapq_ev_obj = params.min_mapq_ev
 
     cdef array.array pe_pos1 = _typed(buffers.pe_pos1, "I", "pe_pos1")
     cdef array.array pe_pos2 = _typed(buffers.pe_pos2, "I", "pe_pos2")
@@ -624,7 +805,9 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
     cdef int64_t pos, mate_pos, tlen, mid, span, qlen, bin_
     cdef int64_t ref_cursor, qry_cursor, run_start, run_len, run_end, run_ins, gap_ins
     cdef int32_t mate_tid
-    cdef bint has_sdi, self_rev, mate_rev
+    cdef bint has_sdi, self_rev, mate_rev, featured, ends, mate_ok
+    cdef int64_t read_end, block_start, block_end, lo, hi
+    cdef int mate_feature
     cdef uint8_t orient
     cdef long long n_reads = 0
     cdef int ret
@@ -656,9 +839,17 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
                     f"read start {pos} outside the {p.n_bins} depth bins of {contig}"
                 )
             depth_n[pos // p.bin_size] += 1
+        if p.count_allmq:
+            if pos < 0 or pos // p.allmq_bin >= p.n_allmq_bins:
+                raise ValueError(
+                    f"read start {pos} outside the {p.n_allmq_bins} all-MAPQ depth bins "
+                    f"of {contig}"
+                )
+            allmq_n[pos // p.allmq_bin] += 1
 
         if mapq < p.min_mapq_ev:
             continue
+        featured = False    # a row written to sr/, cig/ or cig_ins/ for this read
 
         # ---- split reads, CIGAR deletions and insertions, SA: records whose CIGAR has
         # a soft clip, a deletion or an insertion (the Python loop's cigarstring test)
@@ -676,6 +867,7 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
                 len0 = bam_cigar_oplen(cigar[0])
                 if op0 == 4 and len0 >= p.min_clip:  # leading soft clip
                     if mean_clip_qual(b, 0, len0) >= p.min_clip_q:
+                        featured = True
                         push_u32(sr_pos, pos)
                         push_u8(sr_side, p.sr_left)
                         push_u8(sr_mapq, mapq)
@@ -700,6 +892,7 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
                                 run_ins += gap_ins
                             else:
                                 if run_len >= p.min_cigar:
+                                    featured = True
                                     push_u32(cig_pos, run_start)
                                     push_u32(cig_len, run_len)
                                     push_u32(cig_end, run_end)
@@ -713,6 +906,7 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
                         elif op == 1:  # I: query only
                             gap_ins += oplen
                             if oplen >= p.min_ins:
+                                featured = True
                                 push_u32(ins_pos, ref_cursor)
                                 push_u32(ins_len, oplen)
                                 append_seq(ins_blob, ins_end, b, qry_cursor,
@@ -726,6 +920,7 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
                         elif op == 4:  # S: query only (H, P, B: neither)
                             qry_cursor += oplen
                     if run_len >= p.min_cigar:
+                        featured = True
                         push_u32(cig_pos, run_start)
                         push_u32(cig_len, run_len)
                         push_u32(cig_end, run_end)
@@ -735,6 +930,7 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
                 if opn == 4 and lenn >= p.min_clip:  # trailing soft clip
                     qlen = b.core.l_qseq
                     if mean_clip_qual(b, qlen - lenn, qlen) >= p.min_clip_q:
+                        featured = True
                         push_u32(sr_pos, reference_end(b))
                         push_u8(sr_side, p.sr_right)
                         push_u8(sr_mapq, mapq)
@@ -747,6 +943,38 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
                     if (left if left > right else right) >= p.min_clip:
                         _push_sa(b, header, tids, first_sa, pos, left, right, &p,
                                  sa_pos, sa_side, sa_tid, sa_apos, sa_strand, sa_mapq)
+
+        # ---- reference reads (ref/span): the aligned blocks of a read without a recorded
+        # feature, split at D/N >= min_cigar and I >= min_ins; read_end (position plus
+        # the CIGAR's reference length) for ref/gap, -1 = not counted
+        read_end = -1
+        if n_cigar > 0 and not featured:
+            cigar = bam_get_cigar(b)
+            ref_cursor = pos
+            block_start = -1
+            block_end = -1
+            for k in range(n_cigar):
+                op = bam_cigar_op(cigar[k])
+                oplen = bam_cigar_oplen(cigar[k])
+                if op == 0 or op == 7 or op == 8:   # M, =, X
+                    if block_start < 0:
+                        block_start = ref_cursor
+                    ref_cursor += oplen
+                    block_end = ref_cursor
+                    continue
+                if op == 2 or op == 3:              # D, N
+                    ends = oplen >= p.min_cigar
+                    ref_cursor += oplen
+                elif op == 1:                       # I
+                    ends = oplen >= p.min_ins
+                else:                               # S, H, P, B
+                    continue
+                if ends and block_start >= 0:
+                    span_block(span_diff, block_start, block_end, &p)
+                    block_start = -1
+            if block_start >= 0:
+                span_block(span_diff, block_start, block_end, &p)
+            read_end = ref_cursor
 
         # ---- local insert-size track (proper pairs, leftmost read); np.add.at at
         # (pos + tlen // 2) // ins_bin in Python, which fails outside the track
@@ -788,6 +1016,30 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
             continue
         if pos > mate_pos or (pos == mate_pos and flag & F_REVERSE):
             continue  # rightmost read of the pair: already recorded
+        # ---- reference pairs (ref/gap): a concordant FR pair, from its leftmost read
+        if (read_end >= 0 and (flag & (F_REVERSE | F_MATE_REVERSE)) == F_MATE_REVERSE
+                and fabs(<double>b.core.isize - p.gap_mu) <= p.gap_max_dev):
+            if p.mate_rule_mc:
+                mate_ok = _mate_mapq_ok(b, header, mate_mapq, p.min_mapq_ev, min_mapq_ev_obj)
+                if mate_ok:
+                    mate_feature = _mate_cigar(b, header, mate_cigar_feature, params, &p)
+                    if mate_feature < 0:     # no usable MC tag: the span rule
+                        mate_ok = <double>(pos + b.core.isize - mate_pos) > p.mate_min_span
+                    else:
+                        mate_ok = mate_feature == 0
+            else:
+                mate_ok = <double>(pos + b.core.isize - mate_pos) > p.mate_min_span
+            if mate_ok:
+                lo = -((-read_end) // p.gap_stride)
+                hi = -((-mate_pos) // p.gap_stride)
+                if hi > p.n_gap:
+                    hi = p.n_gap
+                if lo < hi:
+                    if lo < 0:
+                        raise ValueError(f"read end {read_end} before the first ref/gap "
+                                         "grid point")
+                    gap_diff[lo] += 1
+                    gap_diff[hi] -= 1
         span = mate_pos - pos
         if span > p.max_span:
             continue

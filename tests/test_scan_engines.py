@@ -1,9 +1,10 @@
 """The compiled scan loop (extract.scan_engine = "cython", _cscan.scan_records) against
 the Python loop it replaces (scan_engine = "python", scan._scan_records_py), bit for
 bit: every array of ContigEvidence (values and dtype), the packed clip and insertion
-sequences, the depth, the insert-size track and n_reads, on synthetic BAM and CRAM
-files written with pysam, with the aux tags off and on, with and without the read-start
-depth. Hand-written records reach each branch; randomized records (several seeds) mix
+sequences, the depth, the all-MAPQ depth, the reference tracks (ref/span, ref/gap), the
+insert-size track and n_reads, on synthetic BAM and CRAM files written with pysam, with
+the aux tags off and on (the ref/gap mate test by aligned span, and by MC/MQ tags), with
+and without the read-start depth. Hand-written records reach each branch; randomized records (several seeds) mix
 flags, CIGARs (S H I D N P = X, and B on BAM), qualities, sequences and tags. Inputs
 the Python loop refuses must fail in the compiled loop too, with the same exception."""
 
@@ -34,6 +35,8 @@ CONFIGS = {
         bin_size=37, insert_bin_size=53, min_mapq_depth=0, min_mapq_evidence=0,
         min_clip_len=10, min_clip_baseq=20.5, min_cigar_sv=10, cigar_merge_gap=0,
         min_cigar_ins=5, max_discordant_insert=5_000, insert_z_discordant=2.5,
+        fast_bin_size=333, ref_span_stride=7, ref_span_anchor=3, ref_gap_stride=31,
+        ref_gap_z=1.5,
     ),
 }
 
@@ -137,8 +140,9 @@ def _scan_both(path, fasta, contig, config, count_depth):
 
 def _arrays(ev) -> dict:
     """Every output of a ContigEvidence, by name (None for a group not collected)."""
-    out = {"depth": ev.depth, "n_reads": ev.n_reads, "contig": ev.contig}
-    for group in ("pe", "sr", "cig", "ins", "oea", "cig_ins", "sa"):
+    out = {"depth": ev.depth, "depth_allmq": ev.depth_allmq, "n_reads": ev.n_reads,
+           "contig": ev.contig}
+    for group in ("pe", "sr", "cig", "ins", "oea", "cig_ins", "sa", "ref"):
         values = getattr(ev, group)
         if values is None:
             out[group] = None
@@ -168,8 +172,14 @@ def assert_same(ev_py, ev_cy):
             assert x == y, (key, x, y)
 
 
-def _config(name, aux):
-    return ExtractConfig(**CONFIGS[name], aux_evidence=aux)
+def _config(name, aux, rule="span"):
+    return ExtractConfig(**CONFIGS[name], aux_evidence=aux, ref_gap_mate_rule=rule)
+
+
+# the aux tags and the ref/gap mate rule: no tags; tags, mate by aligned span; tags,
+# mate by MC and MQ
+AUX = [(False, "span"), (True, "span"), (True, "mc")]
+AUX_IDS = ["noaux", "aux", "aux_mc"]
 
 
 # ---------------------------------------------------------------------------------------
@@ -191,6 +201,14 @@ SA_FORMS = [
     "chr1,1_000,+,1M,5,0;",                        # underscores, more than 10 digits
     "chr1,100,+,1M,99999999999,0;",
     "chr2,77,+,1M,12,0;;;",
+]
+
+MC_FORMS = [
+    ("100M", "Z"), ("20S80M", "Z"), ("80M20S", "Z"), ("14S86M", "Z"), ("40M40D60M", "Z"),
+    ("40M10D10M25D50M", "Z"), ("30M25I45M", "Z"), ("30M19I51M", "Z"), ("50M30D", "Z"),
+    ("5H15S80M", "Z"), ("10=1X89=", "Z"), ("50M100N50M", "Z"), ("*", "Z"), ("10M5", "Z"),
+    ("1234567890M", "Z"), ("0123456789M", "Z"), ("10B90M", "Z"), ("1\u00e90M", "Z"),
+    ("100m", "Z"), (100, "i"), ("M", "A"),
 ]
 
 MQ_FORMS = [
@@ -315,6 +333,35 @@ def _hand_records(h, bam_only: bool):
     add(_read(h, 16_000, "30S70M", tags=[("SA", "chr1,100,+,30S70M,60,0;", "Z")], seq=None))
     add(_read(h, 16_010, "30S70M", flag=SUPPL, tags=[("SA", "chr1,1,+,1M,60,0;", "Z")]))
 
+    # concordant FR pairs for ref/gap: TLEN around 400 +- 3 x 40 (and 1.5 x 40 in
+    # "tight"), the mate's aligned span around 100 - 15 (- 10), MC and MQ in their forms
+    for i, tlen in enumerate((279, 280, 339, 340, 400, 460, 461, 520, 521)):
+        for j, mate_span in enumerate((84, 85, 86, 89, 90, 91, 100)):
+            pos = 18_000 + 1_000 * i + 100 * j
+            add(_read(h, pos, flag=P | R1 | MREV, mate_pos=pos + tlen - mate_span, tlen=tlen,
+                      tags=[
+                            ("MC", *MC_FORMS[(i + j) % len(MC_FORMS)]),
+                            ("MQ", *MQ_FORMS[(i * 7 + j) % 5])]))
+    for i, (value, value_type) in enumerate(MC_FORMS):
+        pos = 28_000 + 400 * i
+        add(_read(h, pos, flag=P | PROPER | R1 | MREV, mate_pos=pos + 250, tlen=350,
+                  tags=[("MC", value, value_type)]))
+        add(_read(h, pos + 250, flag=P | PROPER | R2 | REV, mate_pos=pos, tlen=-350,
+                  tags=[("MC", "100M", "Z")]))
+    # reads spanning grid points, in blocks split by long D, N and I operations, at the
+    # contig's ends; a stack saturating ref/span and ref/gap
+    for i, cigar in enumerate(("41M", "40M", "47M", "20M29D21M", "20M30N21M", "20M19I21M",
+                               "20M20I21M", "10M5I10M5I10M", "5S41M5S", "3=1X40=",
+                               "41M1P2M", "2H41M2H")):
+        add(_read(h, 37_000 + 77 * i, cigar, flag=0))
+    add(_read(h, 0, "100M", flag=P | R1 | MREV, mate_pos=200, tlen=300))
+    add(_read(h, CONTIGS["chr1"] - 100, "100M", flag=0))
+    add(_read(h, CONTIGS["chr1"] - 300, "100M", flag=P | R1 | MREV,
+              mate_pos=CONTIGS["chr1"] - 100, tlen=300))
+    for i in range(300):
+        add(_read(h, 39_000, flag=P | PROPER | R1 | MREV, mate_pos=39_300, tlen=400,
+                  name=f"stack{i}"))
+
     if bam_only:
         # what the CRAM writer refuses: a mapped record without CIGAR, a B operation
         add(_read(h, 17_000, None, flag=P | R1 | MREV, mate_pos=17_300))
@@ -338,12 +385,13 @@ def hand_files(tmp_path_factory):
 
 @pytest.mark.parametrize("contig", NAMES)
 @pytest.mark.parametrize("config", sorted(CONFIGS))
-@pytest.mark.parametrize("aux", [False, True], ids=["noaux", "aux"])
+@pytest.mark.parametrize("aux, rule", AUX, ids=AUX_IDS)
 @pytest.mark.parametrize("count_depth", [True, False], ids=["cram_path", "fast_path"])
 @pytest.mark.parametrize("kind", ["bam", "cram"])
-def test_hand_written_records(hand_files, kind, count_depth, aux, config, contig):
+def test_hand_written_records(hand_files, kind, count_depth, aux, rule, config, contig):
     paths, fasta = hand_files
-    ev_py, ev_cy = _scan_both(paths[kind], fasta, contig, _config(config, aux), count_depth)
+    ev_py, ev_cy = _scan_both(paths[kind], fasta, contig, _config(config, aux, rule),
+                              count_depth)
     assert_same(ev_py, ev_cy)
     if contig == "chr1" and config == "default":
         # the branches the records are meant to reach did produce rows
@@ -353,6 +401,8 @@ def test_hand_written_records(hand_files, kind, count_depth, aux, config, contig
             assert len(getattr(ev_py, group)[key]) > 0, group
         assert set(ev_py.pe["orient"].tolist()) == {0, 1, 2, 3}
         assert ev_py.sr["cliplen"].max() == 65535
+        assert ev_py.ref["span"].max() == 255 and ev_py.ref["gap"].max() == 255
+        assert ev_py.depth_allmq.sum() > ev_py.n_reads / 2
         assert (ev_py.ins["n"] > 0).sum() > 3
         if count_depth:
             assert ev_py.depth.sum() > 0
@@ -370,7 +420,7 @@ def test_flushes_of_the_python_buffers(hand_files, monkeypatch):
     """The Python loop bins read starts and template midpoints by batches; flushing
     after every few records changes nothing, and the compiled loop has no batches."""
     paths, fasta = hand_files
-    config = _config("default", True)
+    config = _config("default", True, "mc")
     reference = scan_contig(paths["bam"], fasta, "chr1", CONTIGS["chr1"], INSERT, config,
                             engine="cython")
     monkeypatch.setattr(scan, "_DEPTH_FLUSH", 3)
@@ -421,6 +471,12 @@ def _random_tags(rng: random.Random, bam: bool):
         tags.insert(rng.randrange(0, len(tags) + 1), ("MQ", value, value_type))
     if rng.random() < 0.5:
         tags.insert(rng.randrange(0, len(tags) + 1), ("SA", rng.choice(SA_FORMS), "Z"))
+    if rng.random() < 0.7:
+        if rng.random() < 0.5:
+            mc = rng.choice(MC_FORMS)
+        else:
+            mc = (_random_cigar(rng, allow_b=False), "Z")
+        tags.insert(rng.randrange(0, len(tags) + 1), ("MC", *mc))
     return tags
 
 
@@ -455,9 +511,13 @@ def _random_records(seed: int, n: int, bam: bool):
         else:
             mate_pos = rng.randrange(0, CONTIGS[NAMES[mate_tid]])
         tlen = rng.choice((0, 1, 2, -1, -400, 99_999, 100_000, 100_001, 350, 400, 450,
+                           279, 280, 339, 340, 460, 461, 520, 521,
                            rng.randrange(-100_000, 100_000)))
         if 0 < tlen < 100_000:
             tlen = min(tlen, 2 * (length - 1 - pos))   # midpoint within the contig
+        if mate_tid == tid and rng.random() < 0.3:
+            # a mate where TLEN puts it, its aligned span around the ref/gap span rule
+            mate_pos = max(0, pos + tlen - rng.choice((84, 85, 86, 89, 90, 91, 100, 150)))
         mode = rng.random()
         seq = "auto" if mode < 0.9 else None
         qual = "auto"
@@ -498,12 +558,12 @@ def random_files(tmp_path_factory):
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-@pytest.mark.parametrize("aux", [False, True], ids=["noaux", "aux"])
+@pytest.mark.parametrize("aux, rule", AUX, ids=AUX_IDS)
 @pytest.mark.parametrize("count_depth", [True, False], ids=["cram_path", "fast_path"])
 @pytest.mark.parametrize("kind", ["bam", "cram"])
-def test_random_records(random_files, kind, count_depth, aux, seed):
+def test_random_records(random_files, kind, count_depth, aux, rule, seed):
     files, fasta = random_files
-    config = _config("tight" if seed % 2 else "default", aux)
+    config = _config("tight" if seed % 2 else "default", aux, rule)
     for contig in NAMES:
         ev_py, ev_cy = _scan_both(files[seed][kind], fasta, contig, config, count_depth)
         assert_same(ev_py, ev_cy)
@@ -547,6 +607,38 @@ def test_bad_mate_mapq_fails_in_both(tmp_path, tags, expected):
     h = _header()
     path, fasta = _one_file(tmp_path, [_read(h, 100, flag=P | R1, mate_pos=5000, tags=tags)])
     assert _same_failure(path, fasta, "chr1", ExtractConfig(aux_evidence=True)) is expected
+
+
+@pytest.mark.parametrize(
+    "tags, expected",
+    [
+        ([("MQ", float("nan"), "f")], ValueError),
+        ([("MQ", "abc", "Z")], ValueError),
+        ([("MQ", [1, 2], None)], ValueError),
+    ],
+)
+def test_bad_mate_mapq_of_a_reference_pair_fails_in_both(tmp_path, tags, expected):
+    """The MC rule of ref/gap reads the MQ tag of concordant pairs too."""
+    h = _header()
+    path, fasta = _one_file(tmp_path, [_read(h, 100, flag=P | R1 | MREV, mate_pos=400,
+                                             tlen=400, tags=tags)])
+    config = ExtractConfig(aux_evidence=True, ref_gap_mate_rule="mc")
+    assert _same_failure(path, fasta, "chr1", config) is expected
+
+
+def test_odd_mate_mapq_of_a_reference_pair(tmp_path):
+    """MQ forms the C reader leaves to Python (negative, float, string) give the same
+    ref/gap in both engines."""
+    h = _header()
+    recs = [_read(h, 100 + 1_000 * i, flag=P | R1 | MREV, mate_pos=400 + 1_000 * i, tlen=400,
+                  tags=[("MQ", value, value_type), ("MC", "100M", "Z")])
+            for i, (value, value_type) in enumerate(
+                [(-3, "c"), (9.9, "f"), (10.5, "f"), ("10", "Z"), ("9", "A"), (-70_000, "i")])]
+    path, fasta = _one_file(tmp_path, recs)
+    config = ExtractConfig(aux_evidence=True, ref_gap_mate_rule="mc")
+    ev_py, ev_cy = _scan_both(path, fasta, "chr1", config, True)
+    assert_same(ev_py, ev_cy)
+    assert ev_py.ref["gap"].sum() == 4    # MQ 10 (10.5 and "10") over two grid points each
 
 
 @pytest.mark.parametrize(

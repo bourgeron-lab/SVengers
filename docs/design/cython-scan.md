@@ -169,6 +169,21 @@ than at the next buffer flush. `scan_engine` is a configuration key
 (`[extract] scan_engine`, checked in `ExtractConfig`) and a `call --scan-engine` option,
 and `scan_contig(..., engine=)` for tests.
 
+**Reference tracks and all-MAPQ depth** (schema 0.8,
+[store-0.8-reference-reads-and-depth.md](store-0.8-reference-reads-and-depth.md)).
+`scan_records` also takes `allmq_n` (int64 read starts at every MAPQ), the two grid
+difference arrays `span_diff` and `gap_diff` (int32, grid length + 1; `scan_contig` turns
+them into uint8 tracks by a cumulative sum saturated at 255, shared code) and a third
+Python helper, `scan._mate_cigar_feature`. A flag set at every `sr/`, `cig/` and
+`cig_ins/` row of the record tells whether its blocks count; the blocks are walked from
+`bam_get_cigar` in the same iteration, the ref/gap test runs on the leftmost read before
+the discordant-pair branch. The `MC` tag (rule `mc`, aux only) of type Z and ASCII is
+parsed in C in two passes (the grammar, then the merged D runs and insertions); a
+non-ASCII value or a malformed aux block goes through `_mate_cigar_feature` on an
+`AlignedSegment`, the `MQ` tag as for `pe/mate_mapq`. The Python loop buffers grid
+indices and flushes them with `np.bincount` per million, the compiled one increments the
+difference arrays per record; both equal the brute force of `tests/ref_tracks_bruteforce.py`.
+
 **Not reproduced, by design.** CIGAR operation codes 10-15 (invalid; htslib's SAM
 parser refuses them, its BAM reader does not): pysam's `cigarstring` indexes past the end
 of `"MIDNSHP=XB"` for them (undefined behaviour), so whether the Python loop's "S/D/I in

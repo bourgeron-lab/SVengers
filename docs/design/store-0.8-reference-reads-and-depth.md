@@ -1,6 +1,8 @@
 # Design: reference-allele reads and mappability-aware depth in the evidence store
 
-Status: decisions settled 2026-12-02 (section 5), no code. Written 2026-12-02 against `dev/3.0` at `640b3d5`
+Status: decisions settled 2026-12-02 (section 5); steps 1, 3, 4 and 5 of section 6
+implemented (`ref/`, `depth_allmq`, schema 0.8; section 7 lists what the specification left
+open and how the code reads it). Written 2026-12-02 against `dev/3.0` at `640b3d5`
 (store schema 0.7 in `src/svengers/extract/store.py`; the schema-0.8 work of
 `m2/store-0.8` and the PoN 0.3 work of `m2/pon-0.3` are in progress in parallel).
 
@@ -615,6 +617,51 @@ Store work (1-7): ~2-2.5 developer weeks. Genotype model (8-10): ~1.5 weeks plus
 validation. Problem B calling (11): a separate project after the store lands.
 
 ---
+
+## 7. As implemented
+
+The definitions are written once in `tests/ref_tracks_bruteforce.py` (a slow pysam
+reference) and in `svengers.extract.scan._scan_records_py`; the README (evidence store)
+restates them. Points the sections above left open:
+
+- **Recorded feature** = a row the same scan writes to `sr/` (clip quality tested),
+  `cig/` (merged D run, CIGARs of 3+ operations only, as `cig/`) or `cig_ins/` (I ≥
+  `min_cigar_ins`, 3+ operations). A read whose clip fails the quality test is counted.
+- **Blocks** run from an aligned base (M, =, X) to an aligned base: a D or N shorter than
+  `min_cigar_sv` (single operation, no merging) or an I shorter than `min_cigar_ins` stays
+  inside the block, a longer one ends it; leading or trailing D/N are not part of a block.
+  Splitting matters only for N operations and 2-operation CIGARs (`50M50D`), since the
+  other reads with a long D or I are left out.
+- **Grid**: g = stride × j from 0, j < ⌈L / stride⌉; a block [s, e) counts at g when
+  s ≤ g − k and g + k ≤ e − 1 (2k + 1 aligned bases centred on g); g = 0 is never
+  covered. Reads beyond the contig end count up to the last grid point.
+- **ref/gap**: the pair is counted from its leftmost read when that read is a counted
+  read (same filters, no recorded feature), forward with a reverse mate, mate on the same
+  contig at a position ≥ its own (FR only: FF, RR and RF pairs are not reference pairs);
+  |TLEN − μ| ≤ `ref_gap_z` σ with the TLEN of the read (no proper-pair flag required);
+  gap = [position + reference length of its CIGAR, mate position).
+- **Mate MAPQ**: tested only with the `mc` rule (it reads the `MQ` tag, 255 when absent);
+  with the default `span` rule no tag is decoded and only the leftmost read's MAPQ is
+  known.
+- **Span rule** off-by-one: the mate counts as clipped when `pos + TLEN − mate_pos ≤
+  read_length − min_clip_len` (≤, not <: a clip of exactly `min_clip_len` bases is one
+  `sr/` records). `read_length` is the insert model's median read length (float).
+- **MC rule**: the tag must be of type Z and a CIGAR string (1-9 digit lengths, operations
+  among MIDNSHP=X); `*`, other types or malformed strings fall back to the span rule. A
+  mate is featured by the rules of `sr/` without the quality test, `cig/` and `cig_ins/`.
+- **depth_allmq fallback** (fast path, no `-Q 0` bedgraph): read starts at every MAPQ per
+  `fast_bin_size` bin, stored as counted (`depth_allmq_source = "scan-fallback"`), not
+  converted to coverage: the counts are exact, the CRAM path stores read starts too, and a
+  coverage conversion (× read length / bin) would still not be a median. The source
+  attribute says which units a store holds.
+- Names: the option is `call --depth-allmq-bedgraph` and the manifest column
+  `depth_allmq_bedgraph` (3.4 called them `--depth-bedgraph-q0`, `depth_bedgraph_q0`); the
+  file discovered is `<ID>.by1000.q0.bedgraph.gz` as in 3.4. The option needs
+  `--depth-bedgraph` (same bins); on the CRAM path the scan counts `depth_allmq`.
+- A re-call (`--evidence-store`) copies `ref/` and the `ref_*` attributes; it copies
+  `depth_allmq` when the bins match, sums read-start counts into the new bins when the new
+  bin is a multiple (a CRAM-path store re-called on the fast path), and drops it otherwise
+  (medians do not add up).
 
 ## Appendix A. Size measurements
 

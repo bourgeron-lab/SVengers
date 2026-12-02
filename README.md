@@ -186,7 +186,10 @@ BAF are then read from the tracks, and the CRAM is scanned for junction evidence
 Without a CRAM, calling is depth + BAF only. Our production tracks are
 `mosdepth -n -m -x -Q 40 --by 1000` (median depth per 1 kb bin, bgzipped and tabix-indexed)
 and DeepVariant 1.9 sites with `FILTER=PASS`, `QUAL ≥ 30`, `DP ≥ 10`, written as a
-tabix-indexed bedgraph `chrom  pos0  pos0+1  vaf`.
+tabix-indexed bedgraph `chrom  pos0  pos0+1  vaf`. A second depth track at every MAPQ,
+`mosdepth -n -m -x -Q 0 --by 1000` (`<ID>.by1000.q0.bedgraph.gz`), goes to
+`--depth-allmq-bedgraph` and becomes the store's `depth_allmq`; without it the scan counts
+all-MAPQ read starts per 1 kb bin instead.
 
 The `QUAL ≥ 30` of that track is a mistake for BAF: DeepVariant 1.9 gives many true
 heterozygotes a lower QUAL. On chr20, an ordinary 39× genome keeps 44k of its 56k PASS
@@ -494,6 +497,8 @@ matched to GIAB v5.0q goes from 43 % to 65 % right (29 % to 66 % under 300 bp).
 <contig>/oea/{pos,strand,mapq}               one-end-anchored reads (mate unmapped)
 <contig>/sa/{pos,side,sa_tid,sa_pos,sa_strand,sa_mapq}  supplementary alignments
 <contig>/ins/{sum,n}                         binned insert-size track
+<contig>/ref/{span,gap}                      reference-allele tracks (reads, pairs)
+<contig>/depth_allmq       float32[n_bins]   depth at every MAPQ
 ```
 
 Size: 80-120 MB per 35× genome at 100 bp bins, about 1 TB for 10,000 genomes.
@@ -526,6 +531,61 @@ cost 20 % more decoding and 10-15 % more scan time, for 0.3 % (discordant) and 0
 for a compiled scan that can decode those two tags alone. On that genome the 0.8 arrays
 add about 6 MB per genome (22 MB with `aux_evidence`), against 420 MB of existing
 junction arrays.
+
+**Reference-allele reads and all-MAPQ depth** (schema 0.8, same re-scan;
+[design note](docs/design/store-0.8-reference-reads-and-depth.md)). The scan also counts
+the reads and pairs that support the reference at any position, the denominator a later
+genotype model needs for alt / (alt + ref), and the depth at every MAPQ (paralog-aggregate
+copy number in segmental duplications, later work). No caller reads them yet.
+
+| array | dtype | meaning |
+|---|---|---|
+| `ref/span` | uint8[⌈L / 25⌉] | at grid point g = 25 j (`extract.ref_span_stride`), the reads whose aligned block covers [g − 20, g + 20] (`ref_span_anchor`), saturating at 255 |
+| `ref/gap` | uint8[⌈L / 100⌉] | at g = 100 j (`ref_gap_stride`), the concordant pairs whose unsequenced gap [end of the leftmost read, start of its mate) contains g, saturating at 255 |
+| `depth_allmq` | float32[n_bins] | the depth at every MAPQ, in the store's bins (`depth_allmq_source`): read starts counted by the scan (`cram`: CRAM path, 100 bp bins, the reads of `depth_raw` plus those of MAPQ 0; `scan-fallback`: fast path without an all-MAPQ bedgraph, read starts per 1 kb bin, while `depth_raw` holds median coverage), or the 1 kb medians of a `mosdepth -Q 0` bedgraph (`bedgraph:<file name>`, `call --depth-allmq-bedgraph`) |
+| attrs `ref_span_stride`, `ref_span_anchor`, `ref_span_min_mapq`, `ref_gap_stride`, `ref_gap_z`, `ref_gap_mate_rule` | | the tracks' definition; readers detect the tracks from them, not from the arrays |
+| attrs `depth_allmq_source`, `depth_allmq_min_mapq` | | where `depth_allmq` comes from, and its MAPQ threshold (0) |
+
+Definitions, the same in both scan engines and in the brute-force reference of the tests
+(`tests/ref_tracks_bruteforce.py`):
+
+- **counted read**: primary (not secondary or supplementary), not duplicate or QC-fail,
+  MAPQ ≥ `min_mapq_evidence` (10, as the alt evidence), with a CIGAR, and **no recorded
+  junction feature**: no row in `sr/` (a first or last soft clip ≥ 15 bp of mean base
+  quality ≥ 10), `cig/` (a merged deletion run ≥ 30 bp) or `cig_ins/` (an insertion
+  ≥ 20 bp). Its **aligned blocks** run from an aligned base (M, =, X) to an aligned base,
+  across D and N operations shorter than `min_cigar_sv` and I operations shorter than
+  `min_cigar_ins`; longer ones end the block.
+- **reference pair**, counted once at its leftmost read: a counted read, forward, its mate
+  reverse on the same contig at a position ≥ its own, |TLEN − μ| ≤ 3σ (`ref_gap_z`, the
+  store's insert model), and **no junction feature on the mate**. The mate's CIGAR is not
+  decoded by default, so `ref_gap_mate_rule = "span"` (default) leaves the pair out when
+  the mate's aligned span `pos + TLEN − mate_pos` is at most the read length minus
+  `min_clip_len` (a clip of 15 bp or more; it does not see a mate's deletion). With
+  `extract.aux_evidence = true`, `ref_gap_mate_rule = "mc"` reads the mate's `MC` tag (its
+  CIGAR, by the rules above but the clip quality) and `MQ` tag (MAPQ ≥ 10), the span rule
+  for a mate without a usable `MC` tag; `"mc"` without `aux_evidence` is refused.
+- grid point 0 of `ref/span` is always 0 (no block covers [−20, 20]); a reference read
+  spans both breakpoints of a deletion shorter than about 110 bp, and counts at both.
+
+`EvidenceStore.ref_span(contig, start, end)` and `ref_gap(...)` give the grid positions in
+[start, end) and their counts, `depth_allmq(contig, start, end)` the bins as `depth()`;
+each returns None on a store without them. `call --evidence-store` copies `ref/` and its
+attributes, and `depth_allmq` (summed into the new bins when a CRAM-path store is
+re-called on the fast path; a `--depth-allmq-bedgraph` given to the re-call replaces it).
+
+The fast path reads `depth_allmq` from a second mosdepth run beside the 1 kb depth
+bedgraph, `<ID>.by1000.q0.bedgraph.gz` (`svengers manifest discover` fills the optional
+manifest column `depth_allmq_bedgraph`; the Nextflow `SVENGERS_CALL` passes it):
+
+```bash
+mosdepth -t 4 -b 1000 -n -f ref.fa -x -Q 0 -m <ID>.by1000.q0 <ID>.cram
+mv <ID>.by1000.q0.regions.bed.gz <ID>.by1000.q0.bedgraph.gz && tabix -p bed <ID>.by1000.q0.bedgraph.gz
+```
+
+Size, from the design note's synthetic 30× estimate: `ref/span` ~63 MB and `ref/gap`
+~15 MB per genome; `depth_allmq` ~4 MB on the fast path (1 kb), ~25 MB on the CRAM path
+(100 bp).
 
 ### 2. Filtering (`svengers filter`)
 
@@ -1501,7 +1561,7 @@ Main keys (defaults):
 | section | keys |
 |---|---|
 | `[reference]` | `fasta`, `exclude_bed`, `segdup_bed`, `lcr_bed`, `pop_cov_stdev_bw`, `call_contigs` (chr1-22, chrX, chrY) |
-| `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `min_cigar_ins` (20), `aux_evidence` (false), `scan_engine` (cython; python: the reference loop), `insert_z_discordant` (4.0), `baf_min_dp` (8) |
+| `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `min_cigar_ins` (20), `aux_evidence` (false), `scan_engine` (cython; python: the reference loop), `insert_z_discordant` (4.0), `baf_min_dp` (8), `ref_span_stride` (25), `ref_span_anchor` (20), `ref_gap_stride` (100), `ref_gap_z` (3.0), `ref_gap_mate_rule` (span; mc needs `aux_evidence`) |
 | `[segment]` | `max_cn` (5), `transition` (1e-8), `min_bins` (3), `min_cn_posterior` (0.90), `max_masked_frac` (0.7), `baf_weight` (1.0), `pon_mode` (mask; GHFC: variance), `pon_spread_excess` (true), `pon_svd_robust` (false), `bridge_max_gap_bins` (3) |
 | `[breakpoint]` | `min_pe` (3), `min_sr` (2), `min_cigar_support` (3), `dup_junction_requires_sr` (true), `insert_shift_z` (3.5), `min_size` (50), `junction_only_max_size` (10000), `max_junction_size` (20 Mb), `hidden_splits` (true), `resolve_window` (2000), `resolve_min_identity` (0.85), `resolve_max_alignments` (150000) |
 | `[genotype]` | `junction_overdispersion` (0.75), `baf_overdispersion` (50), `het_prior` (1e-4), `hom_prior` (1e-6) |

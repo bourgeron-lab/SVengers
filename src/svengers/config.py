@@ -14,6 +14,8 @@ from pathlib import Path
 
 # the per-read loops of the CRAM scan (ExtractConfig.scan_engine)
 SCAN_ENGINES = ("cython", "python")
+# how ref/gap tells a pair whose mate carries a junction feature (ExtractConfig.ref_gap_mate_rule)
+REF_GAP_MATE_RULES = ("span", "mc")
 
 
 @dataclass(frozen=True)
@@ -41,12 +43,49 @@ class ExtractConfig:
     insert_z_discordant: float = 4.0   # |insert - mu| > z*sigma => discordant
     max_discordant_insert: int = 10_000_000  # ignore pairs beyond this span (chromosome arms)
     baf_min_dp: int = 8              # minimum depth at a SNV site to use its BAF
+    # reference-allele tracks (store schema 0.8, <contig>/ref/;
+    # docs/design/store-0.8-reference-reads-and-depth.md). Both count reads at MAPQ >=
+    # min_mapq_evidence that carry no recorded clip, CIGAR deletion or insertion, and
+    # saturate at 255. ref/span: at every ref_span_stride bp, the reads whose aligned
+    # block covers the ref_span_anchor bp on each side of the grid point
+    ref_span_stride: int = 25
+    ref_span_anchor: int = 20
+    # ref/gap: at every ref_gap_stride bp, the concordant FR pairs (|TLEN - mu| <=
+    # ref_gap_z sigma of the insert model), counted at the leftmost read, whose
+    # unsequenced gap covers the grid point, without a junction feature on either mate.
+    # The mate's: "span" (no read tags) its aligned span pos + TLEN - mate_pos is at most
+    # the read length minus min_clip_len; "mc" (needs aux_evidence) its MC tag (CIGAR)
+    # and MQ tag (MAPQ), the span rule without an MC tag
+    ref_gap_stride: int = 100
+    ref_gap_z: float = 3.0
+    ref_gap_mate_rule: str = "span"
 
     def __post_init__(self) -> None:
         if self.scan_engine not in SCAN_ENGINES:
             raise ValueError(
                 f"[extract] scan_engine must be one of {SCAN_ENGINES}, not {self.scan_engine!r}"
             )
+        if self.ref_gap_mate_rule not in REF_GAP_MATE_RULES:
+            raise ValueError(
+                f"[extract] ref_gap_mate_rule must be one of {REF_GAP_MATE_RULES}, "
+                f"not {self.ref_gap_mate_rule!r}"
+            )
+        if self.ref_gap_mate_rule == "mc" and not self.aux_evidence:
+            raise ValueError(
+                '[extract] ref_gap_mate_rule = "mc" reads the MC and MQ tags: it needs '
+                "aux_evidence = true"
+            )
+        for name in ("ref_span_stride", "ref_gap_stride"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"[extract] {name} must be a positive integer, not {value!r}")
+        if (not isinstance(self.ref_span_anchor, int) or isinstance(self.ref_span_anchor, bool)
+                or self.ref_span_anchor < 0):
+            raise ValueError(
+                f"[extract] ref_span_anchor must be an integer >= 0, not {self.ref_span_anchor!r}"
+            )
+        if not isinstance(self.ref_gap_z, (int, float)) or not self.ref_gap_z >= 0:
+            raise ValueError(f"[extract] ref_gap_z must be a number >= 0, not {self.ref_gap_z!r}")
 
 
 @dataclass(frozen=True)

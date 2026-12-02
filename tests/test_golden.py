@@ -238,6 +238,30 @@ def test_text_genotype_tables_give_the_same_cohort_vcf(golden_run):
     assert len(binary.splitlines()) > 50
 
 
+@pytest.mark.parametrize("path", ["fast", "cram"])
+def test_reference_tracks_equal_the_bruteforce(golden_fixture, golden_run, path):
+    """The son's ref/span, ref/gap and depth_allmq, as `call` wrote them on both paths,
+    equal the brute-force reference (tests/ref_tracks_bruteforce.py) on chr2, which
+    carries a tandem duplication, a 500 bp deletion and an inversion."""
+    from ref_tracks_bruteforce import ref_tracks
+
+    from svengers.config import ExtractConfig
+    from svengers.extract.store import EvidenceStore, InsertModel
+
+    _, fx = golden_fixture
+    store = (golden_run / "run" / "samples" / "SON" / "SON.evidence.zarr" if path == "fast"
+             else golden_run / "cram_path" / "SON.evidence.zarr")
+    s = EvidenceStore(store)
+    insert = InsertModel(mu=s.meta["insert_mu"], sigma=s.meta["insert_sigma"], n_pairs=0,
+                         read_length=s.meta["read_length"])
+    want = ref_tracks(str(fx["samples"]["SON"]["bam"]), str(fx["fasta"]), "chr2", 700_000,
+                      insert, ExtractConfig(), count_depth=path == "cram")
+    assert np.array_equal(s.ref_span("chr2")["count"], want["span"])
+    assert np.array_equal(s.ref_gap("chr2")["count"], want["gap"])
+    assert np.array_equal(s.depth_allmq("chr2"), want["depth_allmq"])
+    assert 15 < np.median(want["span"]) < 30 and np.median(want["gap"]) > 5
+
+
 def test_fixture_events_are_called(golden_run):
     """Sanity of the fixture itself, independent of the expected files: the
     clear-cut deletions are found in the right carriers. If this fails, the
@@ -283,36 +307,64 @@ def test_recall_from_store_carries_the_evidence_over(golden_fixture, golden_run,
     src = golden_run / "run" / "samples" / "SON" / "SON.evidence.zarr"
     calls = _vcf_records(golden_run / "run" / "samples" / "SON" / "SON.svengers.vcf.gz")
 
-    def recall(store: Path, out: Path) -> Path:
+    def recall(store: Path, out: Path, *extra) -> Path:
         _svengers("call", "--sample", "SON", "--out-dir", out, "--fasta", fx["fasta"],
                   "--resources", base / "resources", "--depth-bedgraph", son["depth"],
-                  "--vaf-bedgraph", son["vaf"], "--evidence-store", store,
+                  "--vaf-bedgraph", son["vaf"], "--evidence-store", store, *extra,
                   log=tmp_path / f"{out.name}.log")
         return out / "SON.evidence.zarr"
+
+    def allmq(store: Path) -> dict[str, np.ndarray]:
+        g = zarr.open_group(str(store), mode="r")
+        return {c: np.asarray(cg["depth_allmq"][:]) for c, cg in g.groups()
+                if "depth_allmq" in cg}
 
     new = recall(src, tmp_path / "recall")
     assert _vcf_records(tmp_path / "recall" / "SON.svengers.vcf.gz") == calls
     want, got = _junction_arrays(src), _junction_arrays(new)
     assert sorted(got) == sorted(want) and any("/oea/" in k for k in got)
+    assert any(k.endswith("/ref/span") for k in got) and any(k.endswith("/ref/gap") for k in got)
     for k in want:
         assert got[k].dtype == want[k].dtype and np.array_equal(got[k], want[k]), k
     meta = zarr.open_group(str(new), mode="r").attrs
+    src_meta = zarr.open_group(str(src), mode="r").attrs
     assert meta["complete"] is True and meta["read_length"] == 150.0
+    # the reference tracks' definition and the all-MAPQ depth come along
+    for key in ("ref_span_stride", "ref_span_anchor", "ref_span_min_mapq", "ref_gap_stride",
+                "ref_gap_z", "ref_gap_mate_rule", "depth_allmq_source", "depth_allmq_min_mapq"):
+        assert meta[key] == src_meta[key], key
+    assert src_meta["depth_allmq_source"] == "scan-fallback"
+    want_allmq = allmq(src)
+    assert sorted(allmq(new)) == sorted(want_allmq) == ["chr1", "chr2", "chrX"]
+    for c, values in allmq(new).items():
+        assert values.dtype == np.float32 and np.array_equal(values, want_allmq[c]), c
+
+    # with a mosdepth -Q 0 bedgraph (here the depth bedgraph itself), depth_allmq is it
+    new = recall(src, tmp_path / "recall_q0", "--depth-allmq-bedgraph", son["depth"])
+    meta = zarr.open_group(str(new), mode="r").attrs
+    assert meta["depth_allmq_source"] == f"bedgraph:{Path(son['depth']).name}"
+    g = zarr.open_group(str(new), mode="r")
+    for c, values in allmq(new).items():
+        assert np.array_equal(values, g[c]["depth_raw"][:]), c
 
     old = tmp_path / "old.evidence.zarr"
     shutil.copytree(src, old)
     root = zarr.open_group(str(old), mode="r+")
     for contig in ("chr1", "chr2", "chrX"):
-        for path in ("oea", "cig_ins", "pe/strand", "cig/end", "cig/net"):
+        for path in ("oea", "cig_ins", "pe/strand", "cig/end", "cig/net", "ref", "depth_allmq"):
             if (old / contig / path).exists():
                 shutil.rmtree(old / contig / path)
     del root.attrs["complete"], root.attrs["read_length"]
+    for key in [k for k in root.attrs if k.startswith(("ref_", "depth_allmq_"))]:
+        del root.attrs[key]
     root.attrs["schema_version"] = "0.7"
     new = recall(old, tmp_path / "recall07")
     assert _vcf_records(tmp_path / "recall07" / "SON.svengers.vcf.gz") == calls
     got = _junction_arrays(new)
-    assert not any(k.split("/")[1] in ("oea", "cig_ins") or k.endswith(("/strand", "/end", "/net"))
-                   for k in got)
+    assert not any(k.split("/")[1] in ("oea", "cig_ins", "ref")
+                   or k.endswith(("/strand", "/end", "/net")) for k in got)
     assert sorted(got) == sorted(_junction_arrays(old))
+    assert allmq(new) == {}
     meta = zarr.open_group(str(new), mode="r").attrs
     assert meta["complete"] is True and meta["read_length"] is None
+    assert not any(k.startswith(("ref_", "depth_allmq_")) for k in meta)

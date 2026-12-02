@@ -25,7 +25,15 @@ collecting, per record and with minimal Python work:
   aligns THROUGH rather than clipping (raw-candidate recall for that size
   class was 29% before this channel existed). Each merged run also keeps its
   reference end and its net length (D minus the I inside the run);
-- CIGAR insertions: I operations >= min_cigar_ins bp, with their bases.
+- CIGAR insertions: I operations >= min_cigar_ins bp, with their bases;
+- reference-allele tracks (schema 0.8, ref/): per grid point, the reads at
+  MAPQ >= min_mapq_evidence without a recorded clip, deletion or insertion
+  whose aligned block spans the point (ref/span), and the concordant FR pairs
+  without a junction feature on either mate whose unsequenced gap covers it
+  (ref/gap); definitions in _scan_records_py and in the README (store layout);
+- all-MAPQ depth (depth_allmq): read starts per bin at every MAPQ, in the
+  depth's bins on the CRAM path, in fast_bin_size bins on the fast path (the
+  fallback when no all-MAPQ bedgraph is given).
 
 The insert-size model is fit beforehand on a sample of proper pairs.
 """
@@ -104,6 +112,70 @@ def _mate_mapq(rec) -> int:
     return min(int(rec.get_tag("MQ")), 255) if rec.has_tag("MQ") else 255
 
 
+_CIGAR_OPS = "MIDNSHP=X"
+
+
+def _cigar_string_feature(text: str, min_clip, min_cigar, merge_gap, min_ins) -> int:
+    """Whether a CIGAR string (the MC tag: the mate's CIGAR) has what the scan records
+    as a junction feature: a first or last soft clip >= min_clip (its base quality is
+    not known), and on 3+ operations a merged D run >= min_cigar or an I >= min_ins.
+    1 or 0; -1 when the string is not a CIGAR (lengths of 1 to 9 ASCII digits, each
+    followed by one of MIDNSHP=X; at least one operation)."""
+    ops: list[int] = []
+    lens: list[int] = []
+    digits = 0
+    n = 0
+    for c in text:
+        if "0" <= c <= "9":
+            digits += 1
+            if digits > 9:
+                return -1
+            n = n * 10 + (ord(c) - 48)
+        else:
+            op = _CIGAR_OPS.find(c)
+            if op < 0 or digits == 0:
+                return -1
+            ops.append(op)
+            lens.append(n)
+            digits = 0
+            n = 0
+    if digits or not ops:
+        return -1
+    if (ops[0] == 4 and lens[0] >= min_clip) or (ops[-1] == 4 and lens[-1] >= min_clip):
+        return 1
+    if len(ops) > 2:
+        ref_cursor = 0
+        run_len, run_end = 0, -1        # the merged D run of the scan's CIGAR walk
+        for op, oplen in zip(ops, lens, strict=True):
+            if op == 2:
+                if run_end >= 0 and ref_cursor - run_end <= merge_gap:
+                    run_len += oplen
+                else:
+                    run_len = oplen
+                if run_len >= min_cigar:
+                    return 1
+                ref_cursor += oplen
+                run_end = ref_cursor
+            elif op == 1:
+                if oplen >= min_ins:
+                    return 1
+            elif op in (0, 3, 7, 8):
+                ref_cursor += oplen
+    return 0
+
+
+def _mate_cigar_feature(rec, p: ScanParams) -> int:
+    """_cigar_string_feature of the record's MC tag (type Z): 1 the mate carries a
+    junction feature, 0 it does not, -1 no usable MC tag (absent, another type, not a
+    CIGAR string)."""
+    if not rec.has_tag("MC"):
+        return -1
+    value, value_type = rec.get_tag("MC", with_value_type=True)
+    if value_type != "Z":
+        return -1
+    return _cigar_string_feature(value, p.min_clip, p.min_cigar, p.merge_gap, p.min_ins)
+
+
 def _first_sa(sa: str, tids: dict[str, int]) -> tuple[int, int, int, int]:
     """(contig index, 0-based pos, strand, MAPQ) of the first alignment of
     an SA tag (``rname,pos,strand,CIGAR,mapQ,NM;...``, pos 1-based); contig
@@ -128,6 +200,9 @@ class ContigEvidence:
     cig_ins_seq: PackedSeqs | None = None          # their inserted bases
     sa: dict[str, np.ndarray] | None = None        # first SA of clipped reads (aux only)
     ins: dict[str, np.ndarray] = field(default_factory=dict)  # binned insert-size track
+    # schema 0.8 tracks; None = not collected (a re-call from an older store)
+    ref: dict[str, np.ndarray] | None = None   # {"span", "gap"}: uint8 reference tracks
+    depth_allmq: np.ndarray | None = None      # float32 all-MAPQ read starts per bin
     n_reads: int = 0
 
 
@@ -205,6 +280,20 @@ class ScanParams:
     min_cigar: int
     merge_gap: int
     aux: bool
+    # all-MAPQ read starts (depth_allmq) in bins of allmq_bin; none without count_allmq
+    count_allmq: bool
+    allmq_bin: int
+    n_allmq_bins: int
+    # reference-allele tracks: grid strides and lengths, the anchor of ref/span
+    span_stride: int
+    span_anchor: int
+    n_span: int
+    gap_stride: int
+    n_gap: int
+    gap_mu: float               # ref/gap: pairs with |TLEN - gap_mu| <= gap_max_dev
+    gap_max_dev: float
+    mate_rule_mc: bool          # the mate's MC and MQ tags (else its aligned span)
+    mate_min_span: float        # span rule: a mate aligned on <= this many bases is clipped
     # store codes, so that the compiled loop writes the store's own values
     pe_del: int = PE_DEL
     pe_dup: int = PE_DUP
@@ -264,9 +353,13 @@ def scan_contig(
     config: ExtractConfig,
     count_depth: bool = True,
     engine: str | None = None,
+    count_allmq: bool = True,
 ) -> ContigEvidence:
     """One contig's evidence. ``count_depth=False`` (depth from a bedgraph):
     the read-start depth is not counted and ``depth`` comes back empty.
+    ``count_allmq``: the all-MAPQ read starts (``depth_allmq``), in the depth's
+    bins (``bin_size``) with ``count_depth``, else in ``fast_bin_size`` bins (the
+    fast path's fallback); None without.
     ``engine``: "cython" or "python" (SCAN_ENGINES), default
     ``config.scan_engine``; both give the same evidence, bit for bit."""
     engine = config.scan_engine if engine is None else engine
@@ -285,6 +378,18 @@ def scan_contig(
     ins_n = np.zeros(n_ins_bins, dtype=np.uint32)
     aux = config.aux_evidence
     buf = ScanBuffers()
+    # all-MAPQ read starts per bin
+    allmq_bin = config.bin_size if count_depth else config.fast_bin_size
+    allmq_n = np.zeros(-(-contig_length // allmq_bin) if count_allmq else 0, dtype=np.int64)
+    # reference tracks as difference arrays on their grids: a read (pair) adds 1 at the
+    # first grid index it covers and -1 after the last; the cumulative sum is the count
+    n_span = -(-contig_length // config.ref_span_stride)
+    n_gap = -(-contig_length // config.ref_gap_stride)
+    span_diff = np.zeros(n_span + 1, dtype=np.int32)
+    gap_diff = np.zeros(n_gap + 1, dtype=np.int32)
+    mate_rule_mc = config.ref_gap_mate_rule == "mc"
+    if mate_rule_mc and not aux:   # (ExtractConfig refuses it already)
+        raise ValueError('ref_gap_mate_rule = "mc" needs extract.aux_evidence')
 
     with _open_reads(cram, fasta, aux) as af:
         params = ScanParams(
@@ -305,15 +410,31 @@ def scan_contig(
             min_cigar=config.min_cigar_sv,
             merge_gap=config.cigar_merge_gap,
             aux=aux,
+            count_allmq=count_allmq,
+            allmq_bin=allmq_bin,
+            n_allmq_bins=len(allmq_n),
+            span_stride=config.ref_span_stride,
+            span_anchor=config.ref_span_anchor,
+            n_span=n_span,
+            gap_stride=config.ref_gap_stride,
+            n_gap=n_gap,
+            gap_mu=float(insert.mu),
+            gap_max_dev=float(config.ref_gap_z * insert.sigma),
+            mate_rule_mc=mate_rule_mc,
+            # a mate whose clip is >= min_clip_len is aligned on <= this many bases
+            mate_min_span=float(insert.read_length - config.min_clip_len),
         )
         tids = {name: i for i, name in enumerate(af.references)}
         if engine == "cython":
             n_reads = cscan.scan_records(
                 af, contig, params, buf, tids, depth_n, ins_sum, ins_n,
-                _mate_mapq, _first_sa,
+                allmq_n, span_diff, gap_diff, _mate_mapq, _first_sa, _mate_cigar_feature,
             )
         else:
-            n_reads = _scan_records_py(af, contig, params, buf, tids, depth_n, ins_sum, ins_n)
+            n_reads = _scan_records_py(af, contig, params, buf, tids, depth_n, ins_sum, ins_n,
+                                       allmq_n, span_diff, gap_diff)
+    ref = {"span": _saturated(span_diff), "gap": _saturated(gap_diff)}
+    depth_allmq = allmq_n.astype(np.float32) if count_allmq else None
 
     b = buf
     pe = {
@@ -363,8 +484,16 @@ def scan_contig(
             "strand": _np(b.oea_strand, np.uint8),
             "mapq": _np(b.oea_mapq, np.uint8),
         },
+        ref=ref,
+        depth_allmq=depth_allmq,
         n_reads=n_reads,
     )
+
+
+def _saturated(diff: np.ndarray) -> np.ndarray:
+    """A grid track from its difference array (one more element than the grid): the
+    counts, saturating at 255, as uint8."""
+    return np.minimum(np.cumsum(diff[:-1], dtype=np.int64), 255).astype(np.uint8)
 
 
 def _scan_records_py(
@@ -376,16 +505,56 @@ def _scan_records_py(
     depth_n: np.ndarray,
     ins_sum: np.ndarray,
     ins_n: np.ndarray,
+    allmq_n: np.ndarray,
+    span_diff: np.ndarray,
+    gap_diff: np.ndarray,
 ) -> int:
     """The per-record loop in Python (``extract.scan_engine = "python"``): the
     reference of the compiled loop (_cscan.scan_records), which must fill the
-    same buffers, depth and insert track bit for bit. Returns ``n_reads``."""
+    same buffers, depth, all-MAPQ depth (``allmq_n``), insert track and
+    reference-track difference arrays (``span_diff``, ``gap_diff``) bit for bit.
+    Returns ``n_reads``.
+
+    Reference tracks (schema 0.8; tests/ref_tracks_bruteforce.py is their
+    brute-force definition). A read counts when it passes the evidence filters
+    (primary, MAPQ >= min_mapq_evidence), has a CIGAR, and gave no row to sr/,
+    cig/ or cig_ins/ (no recorded feature). Its aligned blocks run from an aligned
+    base (M = X) to an aligned base, across D and N operations < min_cigar_sv and
+    I operations < min_cigar_ins (longer ones end the block). ref/span at grid
+    point g = span_stride * j: the reads with a block [start, end) such that
+    start <= g - span_anchor and g + span_anchor <= end - 1. ref/gap at
+    g = gap_stride * j: the pairs counted at their leftmost read (a counted read,
+    forward, mate reverse on the same contig at a position >= its own, |TLEN - mu|
+    <= gap_max_dev) whose mate passes the mate test, with g in [read end, mate
+    start) (read end: position + reference length of the CIGAR). Mate test:
+    mate_rule_mc, its MQ (255 without the tag) >= min_mapq_evidence and its MC
+    CIGAR without a feature (_cigar_string_feature); otherwise, or without a usable
+    MC tag, its aligned span pos + TLEN - mate_pos > mate_min_span."""
     tid = p.tid
     bin_size = p.bin_size
     n_bins = p.n_bins
     # read starts per bin, counted in buffers (an int per read, binned once
     # per million): the same counts as one float32 += 1 per read
     buf_start: list[int] = []
+    count_allmq = p.count_allmq
+    allmq_bin = p.allmq_bin
+    n_allmq_bins = p.n_allmq_bins
+    buf_allmq: list[int] = []
+    # first and past-the-last grid indices of each counted read block / pair gap
+    buf_span_lo: list[int] = []
+    buf_span_hi: list[int] = []
+    buf_gap_lo: list[int] = []
+    buf_gap_hi: list[int] = []
+    span_stride = p.span_stride
+    span_anchor = p.span_anchor
+    span_min_block = 2 * span_anchor + 1    # a shorter block spans no grid point
+    n_span = p.n_span
+    gap_stride = p.gap_stride
+    n_gap = p.n_gap
+    gap_mu = p.gap_mu
+    gap_max_dev = p.gap_max_dev
+    mate_rule_mc = p.mate_rule_mc
+    mate_min_span = p.mate_min_span
 
     max_insert = p.max_insert
     min_mapq_ev = p.min_mapq_ev
@@ -448,6 +617,22 @@ def _scan_records_py(
             )
             buf_start.clear()
 
+    def _flush_allmq_buffer() -> None:
+        if buf_allmq:
+            allmq_n[:] += np.bincount(
+                np.asarray(buf_allmq, np.int64) // allmq_bin, minlength=n_allmq_bins
+            )
+            buf_allmq.clear()
+
+    def _flush_grid_buffers() -> None:
+        for diff, lo, hi, n in ((span_diff, buf_span_lo, buf_span_hi, n_span),
+                                (gap_diff, buf_gap_lo, buf_gap_hi, n_gap)):
+            if lo:
+                diff += np.bincount(np.asarray(lo, np.int64), minlength=n + 1).astype(np.int32)
+                diff -= np.bincount(np.asarray(hi, np.int64), minlength=n + 1).astype(np.int32)
+                lo.clear()
+                hi.clear()
+
     # flag tests below: what is left after the always-skipped flags
     paired_mate_mapped = _PAIRED | _MATE_UNMAPPED
     proper = _PAIRED | _PROPER_PAIR
@@ -469,6 +654,10 @@ def _scan_records_py(
             buf_start.append(pos)
             if len(buf_start) >= _DEPTH_FLUSH:
                 _flush_depth_buffer()
+        if count_allmq:
+            buf_allmq.append(pos)
+            if len(buf_allmq) >= _DEPTH_FLUSH:
+                _flush_allmq_buffer()
 
         if mapq < min_mapq_ev:
             continue
@@ -476,12 +665,15 @@ def _scan_records_py(
         # ---- split reads: soft clips on primary alignments. The CIGAR
         # string is cheaper than its tuples: most reads have no soft clip,
         # deletion or insertion, and give nothing here
+        featured = False    # a row written to sr/, cig/ or cig_ins/ for this read
+        cigar = None
         cs = rec.cigarstring
         if cs and ("S" in cs or "D" in cs or "I" in cs):
             cigar = rec.cigartuples
             op0, len0 = cigar[0]
             if op0 == 4 and len0 >= min_clip:  # leading soft clip
                 if _mean_clip_qual(rec.query_qualities, 0, len0) >= min_clip_q:
+                    featured = True
                     sr_pos.append(pos)
                     sr_side.append(sr_left)
                     sr_mapq.append(mapq)
@@ -516,6 +708,7 @@ def _scan_records_py(
                             run_ins += gap_ins
                         else:
                             if run_len >= min_cigar:
+                                featured = True
                                 cig_pos.append(run_start)
                                 cig_len.append(run_len)
                                 cig_end.append(run_end)
@@ -527,6 +720,7 @@ def _scan_records_py(
                     elif op == 1:  # I: query only
                         gap_ins += oplen
                         if oplen >= min_ins:
+                            featured = True
                             ins_pos.append(ref_cursor)
                             ins_len.append(oplen)
                             seq = rec.query_sequence
@@ -542,6 +736,7 @@ def _scan_records_py(
                     elif op == 4:  # S: query only (H, P: neither)
                         qry_cursor += oplen
                 if run_len >= min_cigar:
+                    featured = True
                     cig_pos.append(run_start)
                     cig_len.append(run_len)
                     cig_end.append(run_end)
@@ -553,6 +748,7 @@ def _scan_records_py(
                     _mean_clip_qual(rec.query_qualities, qlen - lenn, qlen)
                     >= min_clip_q
                 ):
+                    featured = True
                     sr_pos.append(rec.reference_end)
                     sr_side.append(sr_right)
                     sr_mapq.append(mapq)
@@ -580,6 +776,55 @@ def _scan_records_py(
                     sa_apos.append(spos)
                     sa_strand.append(sstrand)
                     sa_mapq.append(smapq)
+
+        # ---- reference reads (ref/span): the aligned blocks of a read without a
+        # recorded feature; read_end (its reference end) for ref/gap, -1 = not counted
+        read_end = -1
+        if cs and not featured:
+            if cs[-1] == "M" and cs[:-1].isdigit():   # one M operation: one block
+                read_end = pos + int(cs[:-1])
+                if read_end - pos >= span_min_block:
+                    lo = -(-(pos + span_anchor) // span_stride)
+                    hi = min((read_end - 1 - span_anchor) // span_stride + 1, n_span)
+                    if lo < hi:
+                        buf_span_lo.append(lo)
+                        buf_span_hi.append(hi)
+            else:
+                if cigar is None:
+                    cigar = rec.cigartuples
+                ref_cursor = pos
+                block_start = block_end = -1
+                for op, oplen in cigar:
+                    if op == 0 or op == 7 or op == 8:   # M, =, X
+                        if block_start < 0:
+                            block_start = ref_cursor
+                        ref_cursor += oplen
+                        block_end = ref_cursor
+                        continue
+                    if op == 2 or op == 3:              # D, N
+                        ends = oplen >= min_cigar
+                        ref_cursor += oplen
+                    elif op == 1:                       # I
+                        ends = oplen >= min_ins
+                    else:                               # S, H, P, B
+                        continue
+                    if ends and block_start >= 0:
+                        if block_end - block_start >= span_min_block:
+                            lo = -(-(block_start + span_anchor) // span_stride)
+                            hi = min((block_end - 1 - span_anchor) // span_stride + 1, n_span)
+                            if lo < hi:
+                                buf_span_lo.append(lo)
+                                buf_span_hi.append(hi)
+                        block_start = -1
+                if block_start >= 0 and block_end - block_start >= span_min_block:
+                    lo = -(-(block_start + span_anchor) // span_stride)
+                    hi = min((block_end - 1 - span_anchor) // span_stride + 1, n_span)
+                    if lo < hi:
+                        buf_span_lo.append(lo)
+                        buf_span_hi.append(hi)
+                read_end = ref_cursor
+            if len(buf_span_lo) >= _DEPTH_FLUSH:
+                _flush_grid_buffers()
 
         # ---- local insert-size track (proper pairs, leftmost read)
         if (flag & proper) == proper:
@@ -616,6 +861,30 @@ def _scan_records_py(
             continue
         if pos > mate_pos or (pos == mate_pos and flag & _REVERSE):
             continue  # rightmost read of the pair: already recorded
+        # ---- reference pairs (ref/gap): a concordant FR pair, from its leftmost read
+        if (
+            read_end >= 0
+            and (flag & (_REVERSE | _MATE_REVERSE)) == _MATE_REVERSE
+            and abs(rec.template_length - gap_mu) <= gap_max_dev
+        ):
+            if mate_rule_mc:
+                mate_ok = _mate_mapq(rec) >= min_mapq_ev
+                if mate_ok:
+                    mate_feature = _mate_cigar_feature(rec, p)
+                    if mate_feature < 0:     # no usable MC tag: the span rule
+                        mate_ok = pos + rec.template_length - mate_pos > mate_min_span
+                    else:
+                        mate_ok = mate_feature == 0
+            else:
+                mate_ok = pos + rec.template_length - mate_pos > mate_min_span
+            if mate_ok:
+                lo = -(-read_end // gap_stride)
+                hi = min(-(-mate_pos // gap_stride), n_gap)
+                if lo < hi:
+                    buf_gap_lo.append(lo)
+                    buf_gap_hi.append(hi)
+                    if len(buf_gap_lo) >= _DEPTH_FLUSH:
+                        _flush_grid_buffers()
         span = mate_pos - pos
         if span > max_span:
             continue
@@ -639,7 +908,9 @@ def _scan_records_py(
             pe_mate_mapq.append(_mate_mapq(rec))
 
     _flush_depth_buffer()
+    _flush_allmq_buffer()
     _flush_insert_buffer()
+    _flush_grid_buffers()
     return n_reads
 
 
@@ -661,17 +932,21 @@ def write_contig_evidence(writer: EvidenceStoreWriter, ev: ContigEvidence) -> No
         writer.write_cig_ins(ev.contig, **ev.cig_ins, seqs=ev.cig_ins_seq)
     if ev.sa is not None:
         writer.write_sa(ev.contig, **ev.sa)
+    if ev.ref is not None:
+        writer.write_ref(ev.contig, **ev.ref)
 
 
 def _scan_worker(args) -> ContigEvidence:
-    cram, fasta, contig, length, insert, config, count_depth, store = args
-    ev = scan_contig(cram, fasta, contig, length, insert, config, count_depth)
+    cram, fasta, contig, length, insert, config, count_depth, count_allmq, store = args
+    ev = scan_contig(cram, fasta, contig, length, insert, config, count_depth,
+                     count_allmq=count_allmq)
     if store is None:
         return ev
-    # the worker writes its contig's evidence and hands back the depth only:
+    # the worker writes its contig's evidence and hands back the depths only:
     # the parent never holds every contig's evidence at once
     write_contig_evidence(EvidenceStoreWriter.append(store), ev)
-    return ContigEvidence(contig=contig, depth=ev.depth, n_reads=ev.n_reads)
+    return ContigEvidence(contig=contig, depth=ev.depth, depth_allmq=ev.depth_allmq,
+                          n_reads=ev.n_reads)
 
 
 def scan_cram(
@@ -682,9 +957,11 @@ def scan_cram(
     threads: int = 8,
     count_depth: bool = True,
     store: str | None = None,
+    count_allmq: bool = True,
 ) -> tuple[InsertModel, dict[str, ContigEvidence]]:
     """Fit the insert model, then scan all contigs (in parallel).
     ``count_depth=False``: no read-start depth (the depth comes from a bedgraph).
+    ``count_allmq=False``: no all-MAPQ read starts (they come from a bedgraph).
     ``store``: an evidence store (root group already created) each worker
     writes its contig's junction evidence to; the results then hold the
     depth and read counts only."""
@@ -695,7 +972,7 @@ def scan_cram(
     # after the small ones (results keep the contigs' order)
     order = sorted(contigs, key=lambda c: -contigs[c])
     jobs = [
-        (cram, fasta, contig, contigs[contig], insert, config, count_depth, store)
+        (cram, fasta, contig, contigs[contig], insert, config, count_depth, count_allmq, store)
         for contig in order
     ]
     results: dict[str, ContigEvidence] = {}

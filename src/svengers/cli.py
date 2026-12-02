@@ -55,6 +55,11 @@ def call(
     depth_bedgraph: Optional[Path] = typer.Option(
         None, help="Precomputed dense depth bedgraph (fast path)"
     ),
+    depth_allmq_bedgraph: Optional[Path] = typer.Option(
+        None, help="Precomputed all-MAPQ depth bedgraph (mosdepth -Q 0, the bins of "
+        "--depth-bedgraph: <ID>.by1000.q0.bedgraph.gz) for the store's depth_allmq; "
+        "without it the CRAM scan counts all-MAPQ read starts per bin"
+    ),
     vaf_bedgraph: Optional[Path] = typer.Option(
         None, help="Precomputed per-site VAF bedgraph (fast path BAF)"
     ),
@@ -112,6 +117,7 @@ def call(
         threads=threads,
         command=shlex.join(sys.argv),
         evidence_store=str(evidence_store) if evidence_store else None,
+        depth_allmq_bedgraph=str(depth_allmq_bedgraph) if depth_allmq_bedgraph else None,
     )
     typer.echo(f"VCF:   {vcf}")
     typer.echo(f"Store: {store}")

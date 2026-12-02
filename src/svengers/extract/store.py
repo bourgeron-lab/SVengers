@@ -33,6 +33,23 @@ on a re-call from one; the aux ones also without extract.aux_evidence):
     <contig>/sa/{pos uint32, side uint8, sa_tid int32, sa_pos uint32,
                  sa_strand uint8, sa_mapq uint8}                            (aux)
                                    first SA alignment of clipped primary reads
+    <contig>/ref/span      uint8[ceil(L / ref_span_stride)]   reads spanning grid
+                           point g = ref_span_stride * j by ref_span_anchor bp on
+                           each side (MAPQ >= ref_span_min_mapq, no recorded clip,
+                           CIGAR deletion or insertion), saturating at 255
+    <contig>/ref/gap       uint8[ceil(L / ref_gap_stride)]    concordant FR pairs
+                           (|TLEN - mu| <= ref_gap_z sigma, no junction feature on
+                           either mate, ref_gap_mate_rule) whose unsequenced gap
+                           covers g, saturating at 255
+    <contig>/depth_allmq   float32[n_bins]   depth at every MAPQ, the store's bins:
+                           read starts counted by the scan (depth_allmq_source
+                           "cram" or "scan-fallback"), or the median coverage of a
+                           mosdepth -Q 0 bedgraph ("bedgraph:<file name>")
+
+Readers find the reference tracks from the root attrs (ref_span_stride, ...;
+ref_* written with the arrays), the all-MAPQ depth from depth_allmq_source;
+the arrays definitions are in svengers.extract.scan._scan_records_py and the
+README (store layout).
 
 Every table is sorted by its first position (stable: scan order on ties).
 
@@ -69,7 +86,8 @@ SCHEMA_VERSION = "0.8"
 # 0.8: more scan evidence, all optional for readers: pe/strand, oea/,
 # cig_ins/, cig/end and cig/net; pe/mate_mapq and sa/ with
 # extract.aux_evidence; attrs read_length and complete (true once the call
-# finished)
+# finished); ref/span and ref/gap (reference-allele tracks) and depth_allmq
+# (all-MAPQ depth), with their attrs ref_* and depth_allmq_*
 SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"}
 
 PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3
@@ -81,9 +99,15 @@ MATE_MAPQ_ABSENT = 255          # pe/mate_mapq of a read without an MQ tag
 SA_FIELDS = ("pos", "side", "sa_tid", "sa_pos", "sa_strand", "sa_mapq")
 CIG_OPTIONAL = ("end", "net")   # cig arrays a store may lack (absent before 0.8)
 SR_LEFT_CLIP, SR_RIGHT_CLIP = 0, 1
+# root attributes defining the reference-allele tracks (ref/, schema 0.8)
+REF_ATTRS = ("ref_span_stride", "ref_span_anchor", "ref_span_min_mapq", "ref_gap_stride",
+             "ref_gap_z", "ref_gap_mate_rule")
+# root attributes of the all-MAPQ depth (depth_allmq, schema 0.8)
+DEPTH_ALLMQ_ATTRS = ("depth_allmq_source", "depth_allmq_min_mapq")
 
 _DEPTH_CHUNK = 262_144   # bins per chunk (~26 Mb of genome at 100 bp bins)
 _EVENT_CHUNK = 1_048_576
+_REF_CHUNK = 1_048_576   # grid points per chunk of ref/ (~26 Mb at the 25 bp grid)
 
 
 def _create_array(group: zarr.Group, name: str, data: np.ndarray, chunk: int) -> None:
@@ -295,6 +319,19 @@ class EvidenceStoreWriter:
         _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
 
+    def write_ref(self, contig: str, span: np.ndarray, gap: np.ndarray) -> None:
+        """<contig>/ref/{span,gap} (schema 0.8): the reference-allele tracks, uint8 on
+        their grids (root attrs ref_span_stride, ref_gap_stride, ...)."""
+        g = self._contig(contig).create_group("ref")
+        _create_array(g, "span", span.astype(np.uint8), _REF_CHUNK)
+        _create_array(g, "gap", gap.astype(np.uint8), _REF_CHUNK)
+
+    def write_depth_allmq(self, contig: str, values: np.ndarray) -> None:
+        """<contig>/depth_allmq (schema 0.8): depth at every MAPQ, in the store's bins
+        (root attrs depth_allmq_source, depth_allmq_min_mapq)."""
+        _create_array(self._contig(contig), "depth_allmq", values.astype(np.float32),
+                      _DEPTH_CHUNK)
+
     def write_ins(self, contig: str, sum: np.ndarray, n: np.ndarray) -> None:  # noqa: A002
         g = self._contig(contig).create_group("ins")
         _create_array(g, "sum", sum.astype(np.float32), _DEPTH_CHUNK)
@@ -438,6 +475,62 @@ class EvidenceStore:
         if start is None:
             return arr[:]
         return arr[start // self.bin_size : -(-(end) // self.bin_size)]
+
+    def depth_allmq(
+        self, contig: str, start: int | None = None, end: int | None = None
+    ) -> np.ndarray | None:
+        """All-MAPQ depth (schema 0.8) for the bins overlapping [start, end), whole
+        contig if None; None when the store has none (attribute ``depth_allmq_source``
+        absent: an older store, or a re-call that had no source for it). Its units
+        follow ``depth_allmq_source``: read starts per bin ("cram", "scan-fallback") or
+        median coverage ("bedgraph:<file>")."""
+        if self.meta.get("depth_allmq_source") is None:
+            return None
+        try:
+            arr = self.root[contig]["depth_allmq"]
+        except KeyError:
+            return None
+        if start is None:
+            return arr[:]
+        return arr[start // self.bin_size : -(-(end) // self.bin_size)]
+
+    def ref_tracks_meta(self) -> dict[str, Any] | None:
+        """The definition of the reference-allele tracks (attributes ``ref_*``: strides,
+        anchor, MAPQ, TLEN window, mate rule), or None on a store without them."""
+        if self.meta.get("ref_span_stride") is None:
+            return None
+        return {k: self.meta.get(k) for k in REF_ATTRS}
+
+    def _ref_track(self, contig: str, name: str, stride_attr: str, start: int | None,
+                   end: int | None) -> dict[str, np.ndarray] | None:
+        stride = self.meta.get(stride_attr)
+        if stride is None:   # attributes first: a partly written store is not "no reads"
+            return None
+        try:
+            arr = self.root[contig]["ref"][name]
+        except KeyError:
+            return None
+        stride = int(stride)
+        n = arr.shape[0]
+        j0 = 0 if start is None else min(max(-(-start // stride), 0), n)
+        j1 = n if end is None else min(max(-(-end // stride), j0), n)
+        return {"pos": (np.arange(j0, j1, dtype=np.int64) * stride).astype(np.uint32),
+                "count": arr[j0:j1]}
+
+    def ref_span(self, contig: str, start: int | None = None,
+                 end: int | None = None) -> dict[str, np.ndarray] | None:
+        """Reference reads (schema 0.8): ``pos`` (uint32, the grid points in [start, end),
+        multiples of ``ref_span_stride``; whole contig if None) and ``count`` (uint8,
+        reads spanning each by ``ref_span_anchor`` bp on both sides, without a recorded
+        clip, deletion or insertion; 255 = 255 or more). None on a store without them."""
+        return self._ref_track(contig, "span", "ref_span_stride", start, end)
+
+    def ref_gap(self, contig: str, start: int | None = None,
+                end: int | None = None) -> dict[str, np.ndarray] | None:
+        """Reference pairs (schema 0.8): ``pos`` (uint32, the grid points in [start, end),
+        multiples of ``ref_gap_stride``) and ``count`` (uint8, concordant pairs whose
+        unsequenced gap covers each; 255 = 255 or more). None on a store without them."""
+        return self._ref_track(contig, "gap", "ref_gap_stride", start, end)
 
     def _ranged(self, group: zarr.Group, pos_name: str, start: int, end: int) -> slice:
         pos = group[pos_name][:]
