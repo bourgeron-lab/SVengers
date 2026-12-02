@@ -214,6 +214,15 @@ class Genotyper:
         use_ref = self.config.ref_channel and not np.isnan(call.ref_reads)
         genotypes = self._genotypes(data.ploidy)
         logp = self._priors(data.ploidy).copy()
+        # reference channel: the beta-binomial on alt / (alt + reference) tells
+        # the carrier genotypes apart (het against hom), entered relative to the
+        # best of them so that it never moves a site towards 0/0 by itself
+        ref_terms = None
+        if use_ref:
+            carriers = [d for _gt, d in genotypes if d > 0]
+            bb = {d: self._ref_loglik(call, d, data) for d in carriers}
+            top = max(bb.values()) if bb else 0.0
+            ref_terms = {d: bb[d] - top for d in carriers}
         # sub-bin dilution: a 100 bp event only shifts its 1 kb bin's depth by
         # ~10%, so the expected ratio must be pulled toward 1 accordingly —
         # otherwise the depth term vetoes every junction-supported small event
@@ -225,12 +234,12 @@ class Genotyper:
                 baseline = data.ploidy / 2.0
                 diluted = baseline + (expected - baseline) * dilution
                 logp[i] += _ratio_loglik(ratio, diluted, data.sigma0, xsd)
-            if use_ref:
-                logp[i] += self._ref_loglik(call, dosage, data)
-            elif call.source != "DEPTH" or support > 0:
-                # negative binomial on the alt count (no reference channel):
-                # expected support by size class and genotype; a haploid
-                # carrier (dosage 1 of 1) uses the 0/1 rate
+            if call.source != "DEPTH" or support > 0 or use_ref:
+                # negative binomial on the alt count: expected support by size
+                # class and genotype; a haploid carrier (dosage 1 of 1) uses the
+                # 0/1 rate. It decides carrier against non-carrier: the absolute
+                # count is the evidence there (a dozen junction reads at a
+                # reference site are unlikely whatever the reference count)
                 if dosage == 0:
                     rate = self.config.mismap_rate * data.mean_depth
                     alpha = self.config.junction_overdispersion_ref
@@ -238,6 +247,8 @@ class Genotyper:
                     per_unit, alpha = self.config.junction_params(call.size, dosage)
                     rate = per_unit * haploid_cov
                 logp[i] += _nb_loglik(support, rate, alpha)
+            if ref_terms is not None and dosage > 0:
+                logp[i] += ref_terms[dosage]
             logp[i] += self._baf_loglik_safe(hets, dosage, call.svtype, data.ploidy)
 
         # how firmly the data alone (flat prior) rule out the event: a parent
@@ -312,8 +323,10 @@ class Genotyper:
             if total <= 0:
                 continue
             rho, kappa, eps2 = c.ref_params(call.size, name)
-            p = alt_fraction(dosage, data.ploidy, call.svtype, rho, c.ref_eps0, eps2)
-            ll += _bb_loglik(int(alt), max(total, int(alt)), p, kappa)
+            eps0 = c.ref_eps0_reads if name == "reads" else c.ref_eps0_pairs
+            p = alt_fraction(dosage, data.ploidy, call.svtype, rho, eps0, eps2)
+            ll += _bb_loglik(int(alt), max(total, int(alt)), p,
+                             c.ref_kappa0 if dosage == 0 else kappa)
         return ll
 
     def _paralog_dense(self, n_het: int, length: int, het_rate: float | None) -> bool:

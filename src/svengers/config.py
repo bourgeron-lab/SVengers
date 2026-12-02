@@ -211,7 +211,7 @@ class GenotypeConfig:
     # negative binomial above (which stays the fallback). The alt fraction of a
     # carrier with d of p copies is d rho / (d rho + p - d) for a deletion
     # (1 - eps2 when d = p) and d rho / (d rho + p) for a tandem duplication (its
-    # reference junctions stay); ref_eps0 at 0/0. rho (alt per ref efficiency),
+    # reference junctions stay); ref_eps0_* at 0/0. rho (alt per ref efficiency),
     # kappa (concentration) and eps2 by size class of ref_size_edges.
     # Fitted on HG002 (decision D-A7): reads and pairs counted from the
     # production-path store at the 10,732 autosomal GIAB v5.0q deletions of the
@@ -232,7 +232,17 @@ class GenotypeConfig:
     ref_rho_pairs: tuple[float, ...] = (0.77, 0.77, 0.77, 0.77, 0.58)
     ref_kappa_pairs: tuple[float, ...] = (4.7, 4.7, 4.7, 4.7, 1.8)
     ref_eps2_pairs: tuple[float, ...] = (0.019, 0.019, 0.019, 0.019, 0.042)
-    ref_eps0: float = 0.02
+    # The beta-binomial separates 0/1 from 1/1 only: on the alt fraction alone a
+    # carrier is too weakly told from a non-carrier (12 alt of 32 reads: 7.3 nats,
+    # under the 9.2 of the het prior; on HG002 95 % of the true carriers came out
+    # 0/0), so carrier against non-carrier stays with the negative binomial on
+    # the alt count. ref_eps0_* and ref_kappa0 (0/0: the 264 null sites of the
+    # fit, tight around a small alt fraction, kappa 14-58 for reads, no alt pair)
+    # serve alt_fraction and the tests; the genotyper does not use the 0/0
+    # beta-binomial yet.
+    ref_eps0_reads: float = 0.02
+    ref_eps0_pairs: float = 0.005
+    ref_kappa0: float = 30.0
     ref_pair_min_sigma: float = 5.0
     ref_pair_min_bp: int = 1000
     baf_overdispersion: float = 50.0  # beta-binomial concentration for BAF terms

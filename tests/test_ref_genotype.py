@@ -92,3 +92,17 @@ def test_without_reference_counts_the_negative_binomial_is_used():
                   sr_support=15, ref_reads=2.0, ref_pairs=0.0)
     Genotyper(GenotypeConfig(**FLAT, ref_channel=False)).genotype(off, _data())
     assert c.gt == off.gt                    # ref_channel off: reference counts ignored
+
+
+def test_supported_carrier_is_not_ref_under_the_real_priors():
+    """With the default het prior (1e-4) a carrier with 12 alt and 20 reference
+    reads must not come out 0/0: carrier against non-carrier is the alt count's
+    (negative binomial); the reference reads only tell 0/1 from 1/1."""
+    c = CNVCall(contig="chr1", start=20_000, end=20_500, svtype="DEL", source="JUNCTION",
+                sr_support=12, precise=True, ref_reads=20.0, ref_pairs=0.0)
+    Genotyper(GenotypeConfig()).genotype(c, _data())
+    assert c.gt == (0, 1)
+    ref = CNVCall(contig="chr1", start=20_000, end=20_500, svtype="DEL", source="JUNCTION",
+                  sr_support=0, precise=True, ref_reads=40.0, ref_pairs=0.0)
+    Genotyper(GenotypeConfig()).genotype(ref, _data())
+    assert ref.gt == (0, 0)
