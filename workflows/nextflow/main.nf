@@ -7,7 +7,8 @@
     call -> filter -> merge -> genotype -> cohort -> ped -> (mosaic, bnd) -> report
 
     Input: an SVengers manifest TSV (sample_id, cram, batch, sex, depth_bedgraph,
-    vaf_bedgraph) built with `svengers manifest discover`, plus optionally a
+    vaf_bedgraph, optional depth_allmq_bedgraph) built with `svengers manifest
+    discover`, plus optionally a
     pedigree. Sample-level steps run in parallel; cohort steps fan in.
     Restartable with -resume.
 ----------------------------------------------------------------------------------------
@@ -104,7 +105,8 @@ workflow {
     ========================================================================================
     """
 
-    // manifest rows: sample_id, cram, batch, sex, depth_bedgraph, vaf_bedgraph
+    // manifest rows: sample_id, cram, batch, sex, depth_bedgraph, vaf_bedgraph,
+    // depth_allmq_bedgraph (optional column: mosdepth -Q 0, for the store's depth_allmq)
     def samples = Channel
         .fromPath(params.manifest, checkIfExists: true)
         .splitCsv(header: true, sep: '\t')
@@ -114,6 +116,7 @@ workflow {
                 row.cram,
                 row.depth_bedgraph ?: '',
                 row.vaf_bedgraph ?: '',
+                row.depth_allmq_bedgraph ?: '',
             ]
         }
 
@@ -123,7 +126,7 @@ workflow {
         calls = SVENGERS_CALL.out.calls
     } else {
         // re-filter mode: pick up published calls for the manifest's samples
-        calls = samples.map { sample, cram, dbg, vbg ->
+        calls = samples.map { sample, cram, dbg, vbg, abg ->
             def d = file("${params.calls_dir}/${sample}")
             def vcf = publishedRawCalls(sample, d)
             def store = file("${d}/${sample}.evidence.zarr")

@@ -99,6 +99,11 @@ MATE_MAPQ_ABSENT = 255          # pe/mate_mapq of a read without an MQ tag
 SA_FIELDS = ("pos", "side", "sa_tid", "sa_pos", "sa_strand", "sa_mapq")
 CIG_OPTIONAL = ("end", "net")   # cig arrays a store may lack (absent before 0.8)
 SR_LEFT_CLIP, SR_RIGHT_CLIP = 0, 1
+# root attributes defining the reference-allele tracks (ref/, schema 0.8)
+REF_ATTRS = ("ref_span_stride", "ref_span_anchor", "ref_span_min_mapq", "ref_gap_stride",
+             "ref_gap_z", "ref_gap_mate_rule")
+# root attributes of the all-MAPQ depth (depth_allmq, schema 0.8)
+DEPTH_ALLMQ_ATTRS = ("depth_allmq_source", "depth_allmq_min_mapq")
 
 _DEPTH_CHUNK = 262_144   # bins per chunk (~26 Mb of genome at 100 bp bins)
 _EVENT_CHUNK = 1_048_576
@@ -470,6 +475,62 @@ class EvidenceStore:
         if start is None:
             return arr[:]
         return arr[start // self.bin_size : -(-(end) // self.bin_size)]
+
+    def depth_allmq(
+        self, contig: str, start: int | None = None, end: int | None = None
+    ) -> np.ndarray | None:
+        """All-MAPQ depth (schema 0.8) for the bins overlapping [start, end), whole
+        contig if None; None when the store has none (attribute ``depth_allmq_source``
+        absent: an older store, or a re-call that had no source for it). Its units
+        follow ``depth_allmq_source``: read starts per bin ("cram", "scan-fallback") or
+        median coverage ("bedgraph:<file>")."""
+        if self.meta.get("depth_allmq_source") is None:
+            return None
+        try:
+            arr = self.root[contig]["depth_allmq"]
+        except KeyError:
+            return None
+        if start is None:
+            return arr[:]
+        return arr[start // self.bin_size : -(-(end) // self.bin_size)]
+
+    def ref_tracks_meta(self) -> dict[str, Any] | None:
+        """The definition of the reference-allele tracks (attributes ``ref_*``: strides,
+        anchor, MAPQ, TLEN window, mate rule), or None on a store without them."""
+        if self.meta.get("ref_span_stride") is None:
+            return None
+        return {k: self.meta.get(k) for k in REF_ATTRS}
+
+    def _ref_track(self, contig: str, name: str, stride_attr: str, start: int | None,
+                   end: int | None) -> dict[str, np.ndarray] | None:
+        stride = self.meta.get(stride_attr)
+        if stride is None:   # attributes first: a partly written store is not "no reads"
+            return None
+        try:
+            arr = self.root[contig]["ref"][name]
+        except KeyError:
+            return None
+        stride = int(stride)
+        n = arr.shape[0]
+        j0 = 0 if start is None else min(max(-(-start // stride), 0), n)
+        j1 = n if end is None else min(max(-(-end // stride), j0), n)
+        return {"pos": (np.arange(j0, j1, dtype=np.int64) * stride).astype(np.uint32),
+                "count": arr[j0:j1]}
+
+    def ref_span(self, contig: str, start: int | None = None,
+                 end: int | None = None) -> dict[str, np.ndarray] | None:
+        """Reference reads (schema 0.8): ``pos`` (uint32, the grid points in [start, end),
+        multiples of ``ref_span_stride``; whole contig if None) and ``count`` (uint8,
+        reads spanning each by ``ref_span_anchor`` bp on both sides, without a recorded
+        clip, deletion or insertion; 255 = 255 or more). None on a store without them."""
+        return self._ref_track(contig, "span", "ref_span_stride", start, end)
+
+    def ref_gap(self, contig: str, start: int | None = None,
+                end: int | None = None) -> dict[str, np.ndarray] | None:
+        """Reference pairs (schema 0.8): ``pos`` (uint32, the grid points in [start, end),
+        multiples of ``ref_gap_stride``) and ``count`` (uint8, concordant pairs whose
+        unsequenced gap covers each; 255 = 255 or more). None on a store without them."""
+        return self._ref_track(contig, "gap", "ref_gap_stride", start, end)
 
     def _ranged(self, group: zarr.Group, pos_name: str, start: int, end: int) -> slice:
         pos = group[pos_name][:]

@@ -33,6 +33,7 @@ SAMPLE=$(cut -f1 <<<"$ROW")
 CRAM=$(cut -f2 <<<"$ROW")
 DEPTH_BG=$(cut -f5 <<<"$ROW")
 VAF_BG=$(cut -f6 <<<"$ROW")
+ALLMQ_BG=$(cut -f7 <<<"$ROW")   # optional column depth_allmq_bedgraph (mosdepth -Q 0)
 
 OUT="$OUT_ROOT/$SAMPLE"
 if [[ -s "$OUT/$SAMPLE.filtered.vcf.gz" ]]; then
@@ -41,6 +42,7 @@ fi
 
 ARGS=(--sample "$SAMPLE" --out-dir "$OUT" --resources "$RESOURCES" --config "$CONFIG" --cram "$CRAM")
 [[ -n "$DEPTH_BG" ]] && ARGS+=(--depth-bedgraph "$DEPTH_BG")
+[[ -n "$DEPTH_BG" && -n "$ALLMQ_BG" ]] && ARGS+=(--depth-allmq-bedgraph "$ALLMQ_BG")
 [[ -n "$VAF_BG" ]] && ARGS+=(--vaf-bedgraph "$VAF_BG")
 
 $SVENGERS call "${ARGS[@]}"

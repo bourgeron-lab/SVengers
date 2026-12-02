@@ -55,6 +55,33 @@ milestone.
   README, [Evidence store](README.md#1-calling-svengers-call). Tests:
   `tests/test_scan_evidence.py`. The 0.8 layout also includes `<contig>/depth_gc`
   (PoN 0.3 below), written by `call --pon`.
+- **Reference-allele tracks and all-MAPQ depth** (M2, store schema 0.8, no version bump:
+  0.8 is unreleased and readers treat the arrays as optional; decisions in
+  [docs/design/store-0.8-reference-reads-and-depth.md](docs/design/store-0.8-reference-reads-and-depth.md)).
+  The CRAM scan (both engines, bit for bit) writes `<contig>/ref/span`, uint8 every 25 bp:
+  the reads (MAPQ ≥ 10, no clip, CIGAR deletion or insertion recorded in `sr/`, `cig/`,
+  `cig_ins/`) whose aligned block covers 20 bp on each side of the grid point; and
+  `<contig>/ref/gap`, uint8 every 100 bp: the concordant FR pairs (|TLEN − μ| ≤ 3σ, counted
+  at the leftmost read, no junction feature on either mate) whose unsequenced gap covers
+  it; both saturate at 255. The mate's feature test is its aligned span
+  (`pos + TLEN − mate_pos` ≤ read length − 15 means clipped) by default, its `MC` and `MQ`
+  tags with `extract.aux_evidence` and `ref_gap_mate_rule = "mc"`. New
+  `<contig>/depth_allmq` (float32, the store's bins): on the CRAM path the scan counts read
+  starts at every MAPQ beside `depth_raw`; on the fast path it is read from a
+  `mosdepth -Q 0` 1 kb median bedgraph (`call --depth-allmq-bedgraph`, manifest column
+  `depth_allmq_bedgraph`, discovered as `<ID>.by1000.q0.bedgraph.gz`, passed by the
+  Nextflow `SVENGERS_CALL` and the SLURM array script), else the scan counts all-MAPQ read
+  starts per 1 kb bin (`depth_allmq_source = "scan-fallback"`: read starts, not median
+  coverage). Attributes `ref_span_stride`, `ref_span_anchor`, `ref_span_min_mapq`,
+  `ref_gap_stride`, `ref_gap_z`, `ref_gap_mate_rule`, `depth_allmq_source`,
+  `depth_allmq_min_mapq`; configuration `[extract] ref_span_stride` (25),
+  `ref_span_anchor` (20), `ref_gap_stride` (100), `ref_gap_z` (3.0), `ref_gap_mate_rule`
+  (span). Readers: `EvidenceStore.ref_span`, `ref_gap`, `depth_allmq`,
+  `ref_tracks_meta` (None on a store without them). `call --evidence-store` copies them.
+  No caller reads them yet: every VCF and table is unchanged (golden test: only the store
+  digests moved, by the new arrays and attributes). Tests: `tests/test_ref_tracks.py`
+  (a brute-force pysam reference, `tests/ref_tracks_bruteforce.py`, checked by hand and on
+  simulated reads; both engines equal to it), `tests/test_scan_engines.py`.
 - **Reproducible environment**: `containers/environment.linux-64.lock`, an explicit lock
   (140 packages with URLs and md5) generated from `environment.yml` by `containers/lock.sh`.
   The Docker and Apptainer images and CI's conda job install from it; svengers is added with

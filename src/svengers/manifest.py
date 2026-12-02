@@ -1,9 +1,11 @@
 """Cohort sample manifest: sample_id -> CRAM path (+ optional batch, sex).
 
-TSV with header: sample_id, cram, [batch], [sex], [depth_bedgraph], [vaf_bedgraph].
+TSV with header: sample_id, cram, [batch], [sex], [depth_bedgraph], [vaf_bedgraph],
+[depth_allmq_bedgraph].
 ``discover`` auto-builds one from a known directory layout (currently the GHFC
 layout: samples/{last_char}/{second_to_last_char}/{ID}/sequences/{ID}.<ref>.cram
-with optional precomputed depth/VAF bedgraphs alongside).
+with optional precomputed depth/VAF bedgraphs alongside: {ID}.by1000.bedgraph.gz,
+{ID}.vaf.bedgraph.gz, and the all-MAPQ depth {ID}.by1000.q0.bedgraph.gz).
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_COLUMNS = ("sample_id", "cram", "batch", "sex", "depth_bedgraph", "vaf_bedgraph")
+_COLUMNS = ("sample_id", "cram", "batch", "sex", "depth_bedgraph", "vaf_bedgraph",
+            "depth_allmq_bedgraph")
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,7 @@ class Sample:
     sex: int = 0
     depth_bedgraph: str = ""
     vaf_bedgraph: str = ""
+    depth_allmq_bedgraph: str = ""   # mosdepth -Q 0, 1 kb medians (store depth_allmq)
 
 
 @dataclass
@@ -43,7 +47,8 @@ class Manifest:
             writer.writerow(_COLUMNS)
             for s in self.samples.values():
                 writer.writerow(
-                    [s.sample_id, s.cram, s.batch, s.sex, s.depth_bedgraph, s.vaf_bedgraph]
+                    [s.sample_id, s.cram, s.batch, s.sex, s.depth_bedgraph, s.vaf_bedgraph,
+                     s.depth_allmq_bedgraph]
                 )
 
     @classmethod
@@ -63,6 +68,7 @@ class Manifest:
                         sex=int(row.get("sex") or 0),
                         depth_bedgraph=(row.get("depth_bedgraph") or "").strip(),
                         vaf_bedgraph=(row.get("vaf_bedgraph") or "").strip(),
+                        depth_allmq_bedgraph=(row.get("depth_allmq_bedgraph") or "").strip(),
                     )
                 )
         return manifest
@@ -102,12 +108,14 @@ def discover_ghfc(
             return False
         depth_bg = seqdir / f"{sample_id}.by1000.bedgraph.gz"
         vaf_bg = seqdir / f"{sample_id}.vaf.bedgraph.gz"
+        allmq_bg = seqdir / f"{sample_id}.by1000.q0.bedgraph.gz"
         manifest.add(
             Sample(
                 sample_id=sample_id,
                 cram=str(cram),
                 depth_bedgraph=str(depth_bg) if depth_bg.exists() else "",
                 vaf_bedgraph=str(vaf_bg) if vaf_bg.exists() else "",
+                depth_allmq_bedgraph=str(allmq_bg) if allmq_bg.exists() else "",
             )
         )
         return True

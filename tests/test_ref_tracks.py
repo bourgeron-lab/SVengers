@@ -594,3 +594,41 @@ def test_tracks_written_to_the_store(sim_files, sim_bruteforce, tmp_path):
     g = zarr.open_group(str(store), mode="r")["chr1"]["ref"]
     for key in ("span", "gap"):
         assert g[key].dtype == np.uint8 and np.array_equal(g[key][:], want[key])
+
+
+# ---------------------------------------------------------------------------------------
+# the all-MAPQ bedgraph of the fast path: manifest column, call option
+
+
+def test_manifest_all_mapq_bedgraph(tmp_path):
+    """`manifest discover` finds <ID>.by1000.q0.bedgraph.gz beside the depth bedgraph
+    (column depth_allmq_bedgraph, optional: older manifests read as before)."""
+    from svengers.manifest import Manifest, discover_ghfc
+
+    for sid, with_q0 in (("SAMPLE01", True), ("SAMPLE02", False)):
+        seq = tmp_path / "samples" / sid[-1] / sid[-2] / sid / "sequences"
+        seq.mkdir(parents=True)
+        (seq / f"{sid}.GRCh38_GIABv3.cram").write_bytes(b"")
+        (seq / f"{sid}.by1000.bedgraph.gz").write_bytes(b"")
+        if with_q0:
+            (seq / f"{sid}.by1000.q0.bedgraph.gz").write_bytes(b"")
+    m = discover_ghfc(tmp_path / "samples")
+    s1, s2 = m.samples["SAMPLE01"], m.samples["SAMPLE02"]
+    assert s1.depth_allmq_bedgraph.endswith("SAMPLE01.by1000.q0.bedgraph.gz")
+    assert s2.depth_allmq_bedgraph == "" and s2.depth_bedgraph.endswith(".by1000.bedgraph.gz")
+    m.write(tmp_path / "m.tsv")
+    header = (tmp_path / "m.tsv").read_text().splitlines()[0].split("\t")
+    assert header[-1] == "depth_allmq_bedgraph"
+    assert Manifest.read(tmp_path / "m.tsv").samples == m.samples
+    (tmp_path / "old.tsv").write_text("sample_id\tcram\tdepth_bedgraph\nS1\tS1.cram\tS1.bg.gz\n")
+    assert Manifest.read(tmp_path / "old.tsv").samples["S1"].depth_allmq_bedgraph == ""
+
+
+def test_all_mapq_bedgraph_needs_the_fast_path(tmp_path):
+    from svengers.call import run_call
+    from svengers.config import load_config
+
+    config = load_config(reference={"fasta": str(tmp_path / "ref.fa")})
+    with pytest.raises(ValueError, match="depth-allmq-bedgraph"):
+        run_call("S", tmp_path / "out", config, tmp_path / "res", cram="x.cram",
+                 depth_allmq_bedgraph="x.q0.bedgraph.gz")

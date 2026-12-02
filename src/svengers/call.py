@@ -135,6 +135,34 @@ def ref_track_attrs(extract) -> dict:
     }
 
 
+def _depth_allmq_from_store(src: EvidenceStore, n_bins: dict[str, int],
+                            bin_size: int) -> tuple[dict[str, np.ndarray], dict]:
+    """A re-call's all-MAPQ depth from its source store, in this call's bins: copied
+    when the bins are the same; read starts (sources "cram", "scan-fallback") summed
+    when this call's bin is a multiple of the source's (a CRAM-path store re-called on
+    the fast path); otherwise none. ({contig: values}, attrs)."""
+    from .extract.store import DEPTH_ALLMQ_ATTRS
+
+    meta = {k: src.meta.get(k) for k in DEPTH_ALLMQ_ATTRS}
+    source = meta["depth_allmq_source"]
+    if source is None:
+        return {}, {}
+    factor = bin_size // src.bin_size if bin_size % src.bin_size == 0 else 0
+    if factor != 1 and not (factor > 1 and source in ("cram", "scan-fallback")):
+        logger.warning("depth_allmq of %s (%s, %d bp bins) not carried over to %d bp bins",
+                       src.path, source, src.bin_size, bin_size)
+        return {}, {}
+    out = {}
+    for name, n in n_bins.items():
+        values = src.depth_allmq(name) if src.has_contig(name) else None
+        if values is None or len(values) > n * factor:
+            continue
+        padded = np.zeros(n * factor, np.float32)
+        padded[: len(values)] = values
+        out[name] = padded.reshape(n, factor).sum(axis=1, dtype=np.float32)
+    return out, meta
+
+
 def _junction_source(path: str, lengths: dict[str, int]) -> tuple[EvidenceStore, InsertModel]:
     """An evidence store holding junction evidence (a CRAM run's), and its insert model."""
     src = EvidenceStore(path)
@@ -170,6 +198,9 @@ def contig_evidence(src: EvidenceStore, name: str, length: int, with_seq: bool =
             ev.cig_ins = src.cig_ins(name, 0, length + 1)
             ev.cig_ins_seq = src.cig_ins_seqs(name, 0, length + 1)
             ev.sa = src.sa(name, 0, length + 1)
+            span, gap = src.ref_span(name), src.ref_gap(name)
+            if span is not None and gap is not None:
+                ev.ref = {"span": span["count"], "gap": gap["count"]}
     else:
         ev.pe = {k: np.array([], np.uint32) for k in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
         ev.sr = {k: np.array([], np.uint32) for k in ("pos", "side", "mapq", "cliplen")}
@@ -213,8 +244,13 @@ def run_call(
     threads: int | None = None,
     command: str = "",
     evidence_store: str | None = None,
+    depth_allmq_bedgraph: str | None = None,
 ) -> tuple[Path, Path]:
     """Run single-sample calling; returns (vcf_path, store_path).
+
+    ``depth_allmq_bedgraph`` (fast path): the all-MAPQ depth (``depth_allmq``) from a
+    second mosdepth bedgraph (``-Q 0``, the bins of ``depth_bedgraph``); without it the
+    scan counts all-MAPQ read starts per bin instead (a re-call: the source store's).
 
     ``evidence_store``: take the junction evidence (discordant pairs, split
     reads and their clipped sequences, CIGAR deletions, insert-size track,
@@ -237,6 +273,9 @@ def run_call(
         raise ValueError("Provide a CRAM (self-contained) and/or a depth bedgraph (fast path)")
     if evidence_store and (cram or not depth_bedgraph):
         raise ValueError("--evidence-store replaces the CRAM scan: give a depth bedgraph, no CRAM")
+    if depth_allmq_bedgraph and not depth_bedgraph:
+        raise ValueError("--depth-allmq-bedgraph goes with --depth-bedgraph (fast path, the same "
+                         "bins); on the CRAM path the scan counts the all-MAPQ depth")
 
     all_contigs = read_fai(fasta)
     by_name = {c.name: c for c in all_contigs}
@@ -271,6 +310,7 @@ def run_call(
         insert, scan_results = scan_cram(
             cram, fasta, lengths, config.extract, threads=threads,
             count_depth=not depth_bedgraph, store=str(store_path),
+            count_allmq=not depth_allmq_bedgraph,
         )
 
     bins = GenomeBins([by_name[n] for n in call_names], bin_size)
@@ -288,18 +328,31 @@ def run_call(
         else:
             raw[name] = scan_results[name].depth
         mask[name] = build_bin_mask(n_bins, bin_size, name, tracks.nfrac(name), exclude)
-    # ---- all-MAPQ depth (schema 0.8): the scan's read starts at every MAPQ, in the
-    # depth's bins on the CRAM path, in fast_bin_size bins on the fast path (fallback)
+    # ---- all-MAPQ depth (schema 0.8): a mosdepth -Q 0 bedgraph (median coverage, fast
+    # path); else the scan's read starts at every MAPQ, in the depth's bins on the CRAM
+    # path, in fast_bin_size bins on the fast path (its fallback); a re-call: the
+    # source store's
     depth_allmq: dict[str, np.ndarray] = {}
     depth_allmq_meta: dict = {}
-    if scan_results is not None and all(
-        scan_results[n].depth_allmq is not None for n in call_names
-    ):
+    if depth_allmq_bedgraph:
+        depth_allmq = {
+            n: depth_mod.read_depth_bedgraph(depth_allmq_bedgraph, n, bins.n_bins[n], bin_size)
+            for n in call_names
+        }
+        depth_allmq_meta = {"depth_allmq_source": f"bedgraph:{Path(depth_allmq_bedgraph).name}",
+                            "depth_allmq_min_mapq": 0}
+    elif scan_results is not None:
         depth_allmq = {n: scan_results[n].depth_allmq for n in call_names}
         depth_allmq_meta = {"depth_allmq_source": "scan-fallback" if depth_bedgraph else "cram",
                             "depth_allmq_min_mapq": 0}
-    # ---- reference-allele tracks (schema 0.8): written by the scan workers
-    ref_meta = ref_track_attrs(config.extract) if depth_allmq_meta else {}
+    elif source is not None:
+        depth_allmq, depth_allmq_meta = _depth_allmq_from_store(source, bins.n_bins, bin_size)
+    # ---- reference-allele tracks (schema 0.8): written by the scan workers, or copied
+    # with the junction evidence of the source store
+    if cram:
+        ref_meta = ref_track_attrs(config.extract)
+    else:
+        ref_meta = (source.ref_tracks_meta() if source is not None else None) or {}
 
     autosomes = [n for n in call_names if by_name[n].kind == "autosome"]
     if not autosomes:  # single-contig smoke runs on chrX etc.

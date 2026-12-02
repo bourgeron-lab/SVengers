@@ -232,9 +232,12 @@ def test_schema_07_store_reads_without_the_08_arrays(store, tmp_path):
     assert sorted(s.cig("chr1", 0, 10_000, extra=True)) == ["pos", "svlen"]
     assert s.oea("chr1", 0, 10_000) is None and s.sa("chr1", 0, 10_000) is None
     assert s.cig_ins("chr1", 0, 10_000) is None and s.cig_ins_seqs("chr1", 0, 10_000) is None
+    assert s.ref_span("chr1") is None and s.ref_gap("chr1", 0, 1000) is None
+    assert s.ref_tracks_meta() is None and s.depth_allmq("chr1") is None
 
     ev = contig_evidence(s, "chr1", 10_000, with_seq=True, full=True)
     assert ev.oea is None and ev.cig_ins is None and ev.sa is None and "strand" not in ev.pe
+    assert ev.ref is None
     w = EvidenceStoreWriter(tmp_path / "again.zarr", "S1", "deadbeef", 100)
     write_contig_evidence(w, ev)
     groups = sorted(zarr.open_group(str(tmp_path / "again.zarr"), mode="r")["chr1"].group_keys())
@@ -250,3 +253,79 @@ def test_schema_07_store_reads_without_the_08_arrays(store, tmp_path):
     root.attrs["schema_version"] = "0.8"
     backfill_baf(store.path, str(vcf), force=True)
     assert EvidenceStore(store.path).meta["schema_version"] == "0.8"
+
+
+def test_reference_tracks_and_allmq_depth(store, tmp_path):
+    """Schema 0.8 ref/ and depth_allmq: the readers give the grid points in [start, end)
+    with their counts, and the bins as depth(); attributes first: arrays without their
+    attributes (a store being written) read as absent; a re-call copies them."""
+    import zarr
+
+    from svengers.call import contig_evidence
+    from svengers.extract.scan import write_contig_evidence
+
+    span = (np.arange(400) % 256).astype(np.uint8)       # chr1 of 10 kb at 25 bp
+    gap = np.arange(100, dtype=np.uint8)                  # at 100 bp
+    allmq = np.arange(100, dtype=np.float32) * 2
+    w = EvidenceStoreWriter.append(store.path)
+    w.write_ref("chr1", span=span, gap=gap)
+    w.write_depth_allmq("chr1", allmq)
+    s = EvidenceStore(store.path)
+    assert s.ref_span("chr1") is None and s.depth_allmq("chr1") is None
+    attrs = dict(ref_span_stride=25, ref_span_anchor=20, ref_span_min_mapq=10,
+                 ref_gap_stride=100, ref_gap_z=3.0, ref_gap_mate_rule="span",
+                 depth_allmq_source="cram", depth_allmq_min_mapq=0)
+    w.set_meta(**attrs)
+    s = EvidenceStore(store.path)
+    assert s.ref_tracks_meta() == {k: v for k, v in attrs.items() if k.startswith("ref_")}
+    got = s.ref_span("chr1", 1000, 1101)
+    assert got["pos"].tolist() == [1000, 1025, 1050, 1075, 1100]
+    assert got["pos"].dtype == np.uint32 and got["count"].dtype == np.uint8
+    assert got["count"].tolist() == span[40:45].tolist()
+    assert s.ref_span("chr1", 1001, 1025)["pos"].tolist() == []
+    assert s.ref_span("chr1", 9_990, 20_000)["pos"].tolist() == []
+    whole = s.ref_span("chr1")
+    assert np.array_equal(whole["count"], span) and whole["pos"][-1] == 9_975
+    assert s.ref_gap("chr1", 0, 250)["count"].tolist() == [0, 1, 2]
+    assert np.array_equal(s.depth_allmq("chr1"), allmq)
+    assert s.depth_allmq("chr1", 250, 420).tolist() == [4.0, 6.0, 8.0]
+    assert s.ref_span("chr2") is None and s.depth_allmq("chr2") is None
+
+    ev = contig_evidence(s, "chr1", 10_000, with_seq=True, full=True)
+    out = tmp_path / "again.zarr"
+    write_contig_evidence(EvidenceStoreWriter(out, "S1", "deadbeef", 100), ev)
+    g = zarr.open_group(str(out), mode="r")["chr1"]["ref"]
+    assert np.array_equal(g["span"][:], span) and np.array_equal(g["gap"][:], gap)
+
+
+@pytest.mark.parametrize("source, src_bin, bin_size, expected", [
+    ("cram", 100, 100, "copy"),
+    ("cram", 100, 1000, "sum"),
+    ("scan-fallback", 1000, 1000, "copy"),
+    ("bedgraph:S1.by1000.q0.bedgraph.gz", 1000, 1000, "copy"),
+    ("bedgraph:S1.by1000.q0.bedgraph.gz", 100, 1000, None),   # medians do not add up
+    ("cram", 300, 1000, None),
+    ("cram", 1000, 100, None),
+])
+def test_recall_allmq_depth_in_the_new_bins(tmp_path, source, src_bin, bin_size, expected):
+    from svengers.call import _depth_allmq_from_store
+
+    length = 10_050
+    n_src = -(-length // src_bin)
+    values = np.arange(n_src, dtype=np.float32)
+    w = EvidenceStoreWriter(tmp_path / "s.zarr", "S1", "deadbeef", src_bin)
+    w.write_depth_allmq("chr1", values)
+    w.set_meta(depth_allmq_source=source, depth_allmq_min_mapq=0)
+    n_bins = {"chr1": -(-length // bin_size), "chr2": 3}
+    got, meta = _depth_allmq_from_store(EvidenceStore(tmp_path / "s.zarr"), n_bins, bin_size)
+    if expected is None:
+        assert got == {} and meta == {}
+        return
+    assert meta == {"depth_allmq_source": source, "depth_allmq_min_mapq": 0}
+    assert sorted(got) == ["chr1"] and got["chr1"].dtype == np.float32
+    if expected == "copy":
+        assert np.array_equal(got["chr1"], values)
+    else:
+        assert len(got["chr1"]) == 11
+        assert got["chr1"][0] == sum(range(10)) and got["chr1"][-1] == 100.0
+        assert got["chr1"].sum() == values.sum()
