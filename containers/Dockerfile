@@ -45,5 +45,10 @@ RUN micromamba run -n base pip install --no-cache-dir --no-deps /tmp/wheels/sven
 COPY --chown=$MAMBA_USER:$MAMBA_USER models/v15 /opt/svengers/models/v15
 COPY --chown=$MAMBA_USER:$MAMBA_USER configs/grch38.toml /opt/svengers/configs/grch38.toml
 
+# The environment on PATH as is: Nextflow and Apptainer run commands in the image without its
+# ENTRYPOINT (`apptainer exec`, `docker run --entrypoint`), so micromamba never activates it.
+# The lock's procps-ng gives them `ps`, which Nextflow reads task CPU and memory with.
+ENV PATH=/opt/conda/bin:${PATH}
+
 ENTRYPOINT ["micromamba", "run", "-n", "base", "svengers"]
 CMD ["--help"]

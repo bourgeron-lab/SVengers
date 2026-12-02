@@ -57,6 +57,9 @@ Stage: final
 %test
     micromamba run -n base svengers --version
     micromamba run -n base python -c "import svengers.extract.cscan"
+    # as Nextflow runs it, with no micromamba activation: on PATH from %environment, and ps
+    svengers --version
+    ps --version
 
 %labels
     Author Alexandre Mathieu (Institut Pasteur, GHFC)

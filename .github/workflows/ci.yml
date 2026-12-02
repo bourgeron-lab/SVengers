@@ -103,3 +103,7 @@ jobs:
           # the compiled scan loads against the image's pysam
           docker run --rm --entrypoint micromamba svengers:ci run -n base \
             python -c "import svengers.extract.cscan as c; print('compiled scan, pysam', c.PYSAM_BUILD_VERSION)"
+          # as Nextflow and Apptainer run it, without the entrypoint: svengers on PATH, and ps
+          # for the task metrics
+          docker run --rm --entrypoint svengers svengers:ci --version
+          docker run --rm --entrypoint ps svengers:ci --version

@@ -3,6 +3,11 @@
 # ghcr.io/bourgeron-lab/svengers:<version> (and :latest). No PyPI publication:
 # publishing to PyPI or bioconda needs Alexandre's explicit agreement (see
 # docs/ROADMAP.md, Industrialization).
+#
+# A pre-release tag (PEP 440: v3.0.0a1, v3.0.0b1, v3.0.0rc1, v3.0.0.dev1) is published the
+# same way under its own tag, for pipelines to pin, but marked a pre-release on GitHub and
+# never pushed as :latest. The tag must be the package's version (pyproject.toml and
+# svengers.__version__), so the image's `svengers --version` names what was tagged.
 name: Release
 
 on:
@@ -10,8 +15,31 @@ on:
     tags: ["v*"]
 
 jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version, and whether it is a pre-release
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          project=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          module=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/svengers/__init__.py)
+          if ! [[ "${version}" == "${project}" && "${version}" == "${module}" ]]; then
+            echo "tag ${GITHUB_REF_NAME} is not the package version (pyproject.toml ${project}, __version__ ${module})" >&2
+            exit 1
+          fi
+          if [[ "${version}" =~ (a|b|rc|\.dev)[0-9]+$ ]]; then prerelease=true; else prerelease=false; fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "${version}, pre-release: ${prerelease}"
+
   github-release:
     runs-on: ubuntu-24.04
+    needs: meta
     permissions:
       contents: write
     steps:
@@ -32,35 +60,45 @@ jobs:
         with:
           files: dist/*
           body_path: CHANGELOG.md
+          prerelease: ${{ needs.meta.outputs.prerelease }}
+          make_latest: ${{ needs.meta.outputs.prerelease == 'true' && 'false' || 'true' }}
 
   container:
     runs-on: ubuntu-24.04
+    needs: meta
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/svengers
+      VERSION: ${{ needs.meta.outputs.version }}
+      PRERELEASE: ${{ needs.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
-      - name: Image name and tags
-        id: meta
-        run: |
-          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/svengers" >> "$GITHUB_OUTPUT"
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Build
-        run: >
-          docker build -f containers/Dockerfile
-          -t ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
-          -t ${{ steps.meta.outputs.image }}:latest .
+        run: |
+          IMAGE="${IMAGE,,}"
+          docker build -f containers/Dockerfile -t "${IMAGE}:${VERSION}" .
+          echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
       - name: Smoke test
         run: |
-          docker run --rm ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} --version
+          docker run --rm "${IMAGE}:${VERSION}" --version
           # the compiled scan (built in the image's builder stage) loads against its pysam
-          docker run --rm --entrypoint micromamba ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} \
+          docker run --rm --entrypoint micromamba "${IMAGE}:${VERSION}" \
             run -n base python -c "import svengers.extract.cscan"
           # sha256 of the model files, and the portable models against the pickles, bit for bit
-          docker run --rm ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }} \
-            model verify /opt/svengers/models/v15
+          docker run --rm "${IMAGE}:${VERSION}" model verify /opt/svengers/models/v15
+          # as Nextflow and Apptainer run it, without the entrypoint: svengers on PATH, and ps
+          # for the task metrics
+          docker run --rm --entrypoint svengers "${IMAGE}:${VERSION}" --version
+          docker run --rm --entrypoint ps "${IMAGE}:${VERSION}" --version
       - name: Push to GitHub Container Registry
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
-          docker push ${{ steps.meta.outputs.image }}:latest
+          docker push "${IMAGE}:${VERSION}"
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            echo "pre-release ${VERSION}: :latest left as it is"
+          else
+            docker tag "${IMAGE}:${VERSION}" "${IMAGE}:latest"
+            docker push "${IMAGE}:latest"
+          fi

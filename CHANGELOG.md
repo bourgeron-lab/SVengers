@@ -97,6 +97,16 @@ milestone.
   (140 packages with URLs and md5) generated from `environment.yml` by `containers/lock.sh`.
   The Docker and Apptainer images and CI's conda job install from it; svengers is added with
   `pip install --no-deps`; the base image is pinned by digest.
+- **Images usable from Nextflow and Apptainer**: the Docker image puts its environment on
+  `PATH` (`/opt/conda/bin`), so `svengers` runs without the micromamba entrypoint, which
+  `apptainer exec` and Nextflow tasks never run; the lock gains `procps-ng` (added by
+  `containers/lock.sh`, not `environment.yml`, since it is Linux-only) for the `ps` Nextflow
+  reads task metrics with, nothing else re-resolved. CI, the release smoke test and the
+  Apptainer `%test` run `svengers` and `ps` without the entrypoint.
+- **Pre-release images**: a tag such as `v3.0.0.dev1` or `v3.0.0rc1` is published to ghcr
+  under its own tag for pipelines to pin, but marked a pre-release on GitHub and never pushed
+  as `:latest`. Any release tag must now equal the package version (`pyproject.toml` and
+  `svengers.__version__`), or the release stops before building.
 - **Cython build** (M2, groundwork for porting the CRAM scan): the package is built with
   setuptools + Cython (pinned: setuptools 84.2.1, Cython 3.3.2) instead of hatchling,
   and carries a first compiled module, `svengers.extract._cscan`, which cimports pysam
