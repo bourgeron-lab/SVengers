@@ -7,6 +7,7 @@ for 30-40x Illumina PCR-free WGS on GRCh38.
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import tomllib
 from dataclasses import dataclass, field
@@ -169,11 +170,39 @@ class GenotypeConfig:
     """Unified genotype likelihood."""
 
     mismap_rate: float = 0.005       # P(supporting read | no variant)
+    # Expected junction support (PE + SR + CG) of a carrier, per unit of haploid
+    # coverage, by event size class and genotype (3.0, design A0, decision D-A7).
+    # Size classes are bounded by `junction_size_edges` (bp): < 150, 150-300,
+    # 300-1k, 1-5k, >= 5k. Fitted on HG002: support counted from the store, as
+    # the cohort genotyper counts it, at every GIAB v5.0q deletion inside the
+    # benchmark regions (11,094, called or not, so carriers without a junction
+    # read are included), 10 % trimmed means; the CRAM and the cohort fast path
+    # agree within 0.01 (41x, 2026-12-02). A 0/1 carrier yields 0.44-0.69 reads
+    # per unit below 1 kb and ~1.1 above; a 1/1 carrier 1.3-2.7 times as many.
+    # Until 2.8 the model used 0.12 x dosage at every size (3-12x too low), so a
+    # well-supported het was pushed to 1/1: on the junction term alone (flat
+    # prior) 0/1 vs 1/1 accuracy was 0.37-0.43, now 0.57-0.77. A haploid carrier
+    # (male chrX/chrY) uses the 0/1 rate. The 2.8 model is junction_size_edges =
+    # [], junction_rate_het = [0.12], junction_rate_hom = [0.24],
+    # junction_overdispersion = 0.75 (junction_overdispersion_ref as is).
+    junction_size_edges: tuple[int, ...] = (150, 300, 1000, 5000)
+    junction_rate_het: tuple[float, ...] = (0.48, 0.44, 0.69, 1.07, 1.09)
+    junction_rate_hom: tuple[float, ...] = (0.64, 0.76, 1.36, 2.86, 2.67)
     # junction-read counts are overdispersed (mapping efficiency varies per
-    # locus): negative-binomial variance = mu + alpha*mu^2. Poisson (alpha=0)
-    # over-trusts the count and miscalls het vs hom on small events — the
-    # dominant Mendelian-violation mode measured on the CANDY_ghent cohort.
-    junction_overdispersion: float = 0.75
+    # locus): negative-binomial variance = mu + alpha*mu^2, one alpha per size
+    # class (or one number for all). Maximum likelihood on the same HG002 sites
+    # (0/1 and 1/1 together, rates fixed as above): heavy tails below 150 bp and
+    # above 5 kb (junctions in repeats). It also sets how much a carrier without
+    # any junction read is allowed: P(0 | 0/1) ~ 0.3 at 120 bp and 40x, about
+    # the share of HG002 carriers with none (6-17 % per class, more at small
+    # sizes once the call itself is required), so a parent with no read at a
+    # small site keeps a low RQ.
+    junction_overdispersion: float | tuple[float, ...] = (2.77, 1.08, 0.77, 0.79, 4.64)
+    # overdispersion of the 0/0 term (mismap_rate x depth expected): kept at the
+    # 2.8 value. The carriers' heavy tails must not make a handful of reads look
+    # like noise at a reference site; the 155 null sites of the HG002 fit are
+    # too few to fit it (A0 recalibrates the carrier side only).
+    junction_overdispersion_ref: float = 0.75
     baf_overdispersion: float = 50.0  # beta-binomial concentration for BAF terms
     het_prior: float = 1e-4          # prior P(0/1) at a random locus
     hom_prior: float = 1e-6          # prior P(1/1)
@@ -194,6 +223,28 @@ class GenotypeConfig:
     # check, 3,201 at 1e-3, 3,053 at 1e-2, 2,921 at 0.05 (original BAF:
     # 2,840, 2,862 with the check at 0.05). 0 turns the check off.
     baf_paralog_p: float = 0.05
+
+    def __post_init__(self) -> None:
+        n = len(self.junction_size_edges) + 1
+        alpha = self.junction_overdispersion
+        sizes = {len(self.junction_rate_het), len(self.junction_rate_hom)}
+        if not isinstance(alpha, (int, float)):
+            sizes.add(len(alpha))
+        if sizes != {n}:
+            raise ValueError(
+                f"[genotype] junction_rate_het, junction_rate_hom and junction_overdispersion "
+                f"need {n} values (one per size class of junction_size_edges)"
+            )
+        if list(self.junction_size_edges) != sorted(self.junction_size_edges):
+            raise ValueError("[genotype] junction_size_edges must be increasing")
+
+    def junction_params(self, size: int, dosage: int) -> tuple[float, float]:
+        """(expected support per unit of haploid coverage, NB overdispersion) of a
+        carrier with `dosage` alt copies (1 or 2) of an event of `size` bp."""
+        k = bisect.bisect_right(self.junction_size_edges, size)
+        rate = (self.junction_rate_hom if dosage >= 2 else self.junction_rate_het)[k]
+        alpha = self.junction_overdispersion
+        return float(rate), float(alpha if isinstance(alpha, (int, float)) else alpha[k])
 
 
 @dataclass(frozen=True)
@@ -417,7 +468,7 @@ def load_config(path: str | Path | None = None, **overrides: dict) -> Config:
         unknown = set(section_data) - valid
         if unknown:
             raise ValueError(f"Unknown option(s) in [{section}]: {sorted(unknown)}")
-        if "call_contigs" in section_data:
-            section_data["call_contigs"] = tuple(section_data["call_contigs"])
+        # TOML arrays come as lists: tuples, as the (frozen) defaults are
+        section_data = {k: tuple(v) if isinstance(v, list) else v for k, v in section_data.items()}
         kwargs[section] = cls(**section_data)
     return Config(**kwargs)

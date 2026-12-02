@@ -33,7 +33,6 @@ _MIN_RATIO_VAR = 0.05
 _MAX_DEPTH_BINS = 200      # cap on effective depth-informative bins
 _MAX_BAF_SITES = 50        # cap on effective BAF sites
 _FLANK_BINS = 5            # bins each side giving an edge bin's copy ratio outside the event
-_JUNCTION_EFFICIENCY = 0.12  # detectable junction reads per unit of haploid coverage
 _HET_OVERDISPERSION = 2.0   # local het density varies ~2x around the contig rate
 
 
@@ -199,16 +198,17 @@ class Genotyper:
                 baseline = data.ploidy / 2.0
                 diluted = baseline + (expected - baseline) * dilution
                 logp[i] += _ratio_loglik(ratio, diluted, data.sigma0, xsd)
-            rate = (
-                self.config.mismap_rate * data.mean_depth
-                if dosage == 0
-                else _JUNCTION_EFFICIENCY * haploid_cov * dosage
-            )
+            # expected support by size class and genotype (GenotypeConfig): a
+            # haploid carrier (dosage 1 of 1) uses the 0/1 rate
+            if dosage == 0:
+                rate = self.config.mismap_rate * data.mean_depth
+                alpha = self.config.junction_overdispersion_ref
+            else:
+                per_unit, alpha = self.config.junction_params(call.size, dosage)
+                rate = per_unit * haploid_cov
             # junction term only informs when junction evidence was collected
             if call.source != "DEPTH" or support > 0:
-                logp[i] += _nb_loglik(
-                    support, rate, self.config.junction_overdispersion
-                )
+                logp[i] += _nb_loglik(support, rate, alpha)
             logp[i] += self._baf_loglik_safe(hets, dosage, call.svtype, data.ploidy)
 
         # how firmly the data alone (flat prior) rule out the event: a parent

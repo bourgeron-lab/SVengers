@@ -43,9 +43,14 @@ def test_genotyper_reports_the_best_nonref_genotype():
     strong = _call(sr=6, pe=4)
     g.genotype(strong, _flat())
     assert strong.gt != (0, 0) and strong.gt_alt == strong.gt
-    many = _call(sr=20, pe=15)                     # twice the het rate: homozygous
-    g.genotype(many, _flat())
-    assert many.gt_alt == (1, 1)
+    # homozygous where the evidence says so: 5 kb with no depth left and ~60
+    # junction reads (at 200 bp the read count alone cannot tell 1/1 from 0/1:
+    # HG002 1/1 carriers there have 1.7x the reads of 0/1, with a heavy tail)
+    hom_data = _flat()
+    hom_data.ratio[500:506] = 0.0
+    many = _call(sr=30, pe=30, size=5_000)
+    g.genotype(many, hom_data)
+    assert many.gt == (1, 1) and many.gt_alt == (1, 1)
     male_x = _call(sr=2)
     g.genotype(male_x, _flat(ploidy=1))
     assert male_x.gt_alt == (1, 1)                 # haploid: the only non-reference genotype
