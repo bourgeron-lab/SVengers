@@ -17,6 +17,26 @@ milestone.
   `svengers train` writes both formats. `svengers filter` no longer imports scikit-learn.
   The pickles stay next to the new files for now. Tests: `tests/test_model_portable.py`.
   Format and verification: [docs/MODEL.md](docs/MODEL.md#model-files).
+- **Panel of normals schema 0.3** (M2). `call` with `--pon` keeps the GC-corrected
+  depth before the panel as `<contig>/depth_gc` (its `depth_corr` is the PoN-normalised
+  depth; without a PoN nothing changes and no `depth_gc` is written). `pon build`
+  reads `depth_gc` when the store has it, else `depth_corr` of a store called without
+  a PoN as before, and refuses a store called with a PoN that has no `depth_gc`
+  (before, it built silently from depth already divided by a panel). The panel adds
+  `het_density_<stratum>` (founders' heterozygous sites per kb per bin, VAF in
+  (0.15, 0.85), per sex on chrX/chrY; not read by calling yet) and the attributes
+  `input_schemas`, `depth_inputs`, `depth_input`, `baf_sources`, `het_vaf`. The depth
+  profiles are computed as before: built from the same stores without a PoN, a 0.3
+  panel's profile arrays are identical to a 0.2 panel's, and `call` in variance mode
+  (production) gives the same depth, masks, spreads and calls with either. Schema 0.1
+  and 0.2 panels are still read. **SVD denoising** (`pon build --denoise-k`, read in mask
+  mode only; off by default and never used in variance mode, so production is
+  unaffected): the sample's log-ratio is centred on the panel mean (new `svd_mean`)
+  before projecting, the coefficients are fitted by least squares on the sample's bins
+  neither masked nor at zero depth (its zero-depth bins entered at log2(10⁻³) = −10
+  and drove the fit), optionally by Huber IRLS (`[segment] pon_svd_robust`, default
+  false); at build time a founder's masked and zero-depth bins enter the SVD at the
+  panel median. Tests: `tests/test_pon03.py`.
 - **Evidence store schema 0.8** (M2): the CRAM scan records more of what it sees, and no
   caller reads it yet: every VCF and table is unchanged (golden test: only the new store
   arrays and the schema version moved). New, all optional for readers (absent from older
@@ -33,7 +53,8 @@ milestone.
   re-calls from 0.7 stores. `svengers baf` no longer stamps a store with the current
   schema: it keeps a 0.7+ store's version (older ones move to 0.7 as before). Layout:
   README, [Evidence store](README.md#1-calling-svengers-call). Tests:
-  `tests/test_scan_evidence.py`.
+  `tests/test_scan_evidence.py`. The 0.8 layout also includes `<contig>/depth_gc`
+  (PoN 0.3 below), written by `call --pon`.
 - **Reproducible environment**: `containers/environment.linux-64.lock`, an explicit lock
   (140 packages with URLs and md5) generated from `environment.yml` by `containers/lock.sh`.
   The Docker and Apptainer images and CI's conda job install from it; svengers is added with

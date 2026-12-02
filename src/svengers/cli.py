@@ -623,10 +623,17 @@ def pon_build(
     out: Path = typer.Option(..., help="Output PoN (.zarr)"),
     min_samples: int = typer.Option(8, help="Minimum samples per profile"),
     denoise_k: int = typer.Option(
-        0, help="Also fit k SVD components for residual denoising (0 = off; 5-20 typical)"
+        0, help="Also fit k SVD components for residual denoising, read in mask mode only "
+        "(0 = off; 5-20 typical)"
     ),
 ) -> None:
-    """Build the per-bin median+MAD depth profile from evidence stores (sex-stratified X/Y)."""
+    """Build a panel of normals (PoN schema 0.3) from the evidence stores of unrelated
+    founders (20+): per-bin depth profiles (median+MAD and the reference group's centre
+    and spread, sex-stratified on chrX/chrY) and the founders' heterozygous-site density
+    per kb.
+
+    The depth is the GC-corrected one before any panel: <contig>/depth_gc when the store has it (called with --pon by svengers >= 3.0), else depth_corr of a store called without --pon. A store called with --pon and without depth_gc (older svengers) is refused: its depth_corr is already divided by a panel. Re-call it without --pon or with svengers >= 3.0.
+    """
     from .cohort.pon import build_pon
 
     paths: list[Path] = []

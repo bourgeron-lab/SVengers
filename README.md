@@ -340,7 +340,7 @@ corrected depth is scored too (`wave_score_pon`).
 **Panel-of-normals normalization (`--pon`).** Two modes (`[segment] pon_mode`):
 
 - **`variance`** (GHFC configuration since v2.2; needs a panel built by
-  `svengers pon build` >= 2.2, PoN schema 0.2). Per bin and sex stratum the panel
+  `svengers pon build` >= 2.2, PoN schema 0.2 or 0.3). Per bin and sex stratum the panel
   stores the centre and spread of the founders at the expected copy number (the
   reference group: 1.0, or 0.5 on a male chrX/chrY), not their median, so a common
   deletion whose non-carriers are a minority does not move it. Each bin's ratio is
@@ -359,8 +359,14 @@ corrected depth is scored too (`wave_score_pon`).
 - **`mask`** (built-in default, the only mode before v2.2). Each bin's ratio is
   divided by the panel's per-bin median; bins where the panel is too variable
   (MAD > 0.30 × median) or systematically low (median < 0.25 × baseline) are masked.
-  If the panel carries SVD components, the sample's projection onto them is removed as
-  well.
+  If the panel carries SVD components (`pon build --denoise-k`), the sample's
+  projection onto them is removed as well. Since 3.0 the coefficients are fitted on the
+  sample's log-ratio centred on the panel mean (PoN schema 0.3 `svd_mean`; a 0.2 panel
+  has none and is not centred), by least squares over its bins that are neither
+  masked nor at zero depth, so its own homozygous deletions and dropouts (log2 of
+  10⁻³ = −10 before) no longer drive them; `[segment] pon_svd_robust = true` fits them
+  by Huber IRLS, which also resists large heterozygous CNVs. Variance mode never uses
+  the SVD.
 
 In both modes the sex-stratified profile is used on chrX/chrY (the male profile for one
 X, the female one for two or more) and the ratio is brought back to that profile's level
@@ -455,6 +461,8 @@ matched to GIAB v5.0q goes from 43 % to 65 % right (29 % to 66 % under 300 bp).
                                   read_length, complete, ...
 <contig>/depth_raw         float32[n_bins]   raw binned depth
 <contig>/depth_corr        float32[n_bins]   GC- (and PoN-) corrected depth
+<contig>/depth_gc          float32[n_bins]   GC-corrected depth before the PoN (calls
+                                             with --pon only, svengers >= 3.0)
 <contig>/mask              bool[n_bins]      bins excluded from depth modelling
 <contig>/baf/{pos,vaf,dp}                    per-site B-allele fraction (attr baf_source)
 <contig>/baf_track/{pos,vaf,dp}              the BAF before `svengers baf` rewrote it
@@ -997,10 +1005,36 @@ also needs it. Without a panel, SVengers behaves as v1.1.0 did.
    svengers pon build @founders.txt --out my_pon.zarr
    ```
 
+   The panel is built from the GC-corrected depth before any panel. A call with `--pon`
+   overwrites `depth_corr` with the normalized depth; since 3.0 it also keeps the depth
+   before the panel as `<contig>/depth_gc`, and `pon build` reads that array when it is
+   there. So the founders' stores from step 4 can be used to rebuild the panel later.
+   A store called with `--pon` by an earlier version has no `depth_gc` and is refused
+   with an error (building from it would divide by a panel twice): re-call it without
+   `--pon`, or with svengers >= 3.0.
+
+   Besides the depth profiles, a schema 0.3 panel stores the founders' heterozygous-site
+   density per bin (`het_density_<stratum>`: mean heterozygous sites per kb, VAF strictly
+   between 0.15 and 0.85, over the founders that have BAF; per sex on chrX/chrY). It is
+   the expected density a loss-of-heterozygosity term needs, and calling does not read it
+   yet. The panel's attributes record each input store's schema version, depth array
+   (`depth_inputs`, summarized as `depth_input`) and BAF source.
+
+   | PoN 0.3 array (`<contig>/`) | dtype | content |
+   |---|---|---|
+   | `{median,mad,centre,spread,modal_frac,consistent_frac}_<s>` | float32[n_bins] | depth profiles (as in 0.2) |
+   | `refminor_<s>` | uint8[n_bins] | GRCh38 carries the minor allele (as in 0.2) |
+   | `het_density_<s>` | float32[n_bins] | founders' heterozygous sites per kb (new) |
+   | `svd_bins`, `svd_components` | uint32[n], float32[k, n] | SVD (with `--denoise-k`, as in 0.2) |
+   | `svd_mean` | float32[n] | panel mean the SVD was centred on (new, with `--denoise-k`) |
+
+   `<s>` is `all` on autosomes, `male` / `female` on chrX/chrY. Schema 0.1 and 0.2
+   panels are still read.
+
    `--denoise-k K` adds K SVD components of residual variation (autosomes only, 5-20
-   typical). Production does **not** use it: an SVD on top of the median erased part of a
-   trisomy 13, which the median alone cannot do (it divides every genome by the same
-   profile).
+   typical; read in mask mode only). Production does **not** use it: an SVD on top of
+   the median erased part of a trisomy 13, which the median alone cannot do (it divides
+   every genome by the same profile).
 4. **Re-call every genome with `--pon my_pon.zarr`**, the founders included (Nextflow:
    `params.pon`), with `[segment] pon_mode = "variance"` in the configuration (the
    GHFC setting; the built-in default is still `mask`). Keep the panel at a stable path:
@@ -1447,7 +1481,7 @@ Main keys (defaults):
 |---|---|
 | `[reference]` | `fasta`, `exclude_bed`, `segdup_bed`, `lcr_bed`, `pop_cov_stdev_bw`, `call_contigs` (chr1-22, chrX, chrY) |
 | `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `min_cigar_ins` (20), `aux_evidence` (false), `insert_z_discordant` (4.0), `baf_min_dp` (8) |
-| `[segment]` | `max_cn` (5), `transition` (1e-8), `min_bins` (3), `min_cn_posterior` (0.90), `max_masked_frac` (0.7), `baf_weight` (1.0), `pon_mode` (mask; GHFC: variance), `pon_spread_excess` (true), `bridge_max_gap_bins` (3) |
+| `[segment]` | `max_cn` (5), `transition` (1e-8), `min_bins` (3), `min_cn_posterior` (0.90), `max_masked_frac` (0.7), `baf_weight` (1.0), `pon_mode` (mask; GHFC: variance), `pon_spread_excess` (true), `pon_svd_robust` (false), `bridge_max_gap_bins` (3) |
 | `[breakpoint]` | `min_pe` (3), `min_sr` (2), `min_cigar_support` (3), `dup_junction_requires_sr` (true), `insert_shift_z` (3.5), `min_size` (50), `junction_only_max_size` (10000), `max_junction_size` (20 Mb), `hidden_splits` (true), `resolve_window` (2000), `resolve_min_identity` (0.85), `resolve_max_alignments` (150000) |
 | `[genotype]` | `junction_overdispersion` (0.75), `baf_overdispersion` (50), `het_prior` (1e-4), `hom_prior` (1e-6) |
 | `[filter]` | `min_size` (50), `max_excluded_overlap` (0.30), `lowmap_segdup_frac` (0.70), `low_sq_threshold` (5.0), `large_del_rescue_*`, `large_dup_rescue_*` |
