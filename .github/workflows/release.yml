@@ -55,10 +55,12 @@ jobs:
           uv build
           unzip -l dist/*.whl | grep -E 'svengers/extract/_cscan\.cpython-[^ ]+\.so$'
           tar tzf dist/*.tar.gz | grep -E 'src/svengers/extract/_cscan\.pyx$'
+      # dist/svengers-*, not dist/*: uv build also writes dist/.gitignore, which GitHub would
+      # attach as default.gitignore
       - name: GitHub release
         uses: softprops/action-gh-release@v3
         with:
-          files: dist/*
+          files: dist/svengers-*
           body_path: CHANGELOG.md
           prerelease: ${{ needs.meta.outputs.prerelease }}
           make_latest: ${{ needs.meta.outputs.prerelease == 'true' && 'false' || 'true' }}
