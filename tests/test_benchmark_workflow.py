@@ -324,6 +324,8 @@ def test_driver_dry_run(tmp_path, capsys):
     assert f"export TRUVARI_SIF={tmp_path}/data/truvari.sif" in out
     assert "SM=$(rg_sample" in out and "--entry manta=vcf=" in out and "--entry svengers_t1_cohort=vcf=" in out
     assert f"--call 'manta={tmp_path}/data/m/{{sample}}.vcf.gz'" in out and "--sets S2 S1" in out
+    # the eval logs go next to the per-truth out-dirs: their parent exists before the redirection
+    assert f"mkdir -p {tmp_path}/out/t1/hg002/eval\n" in out
 
 
 def test_driver_eval_only_and_errors(tmp_path, capsys):

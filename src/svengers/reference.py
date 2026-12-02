@@ -11,6 +11,7 @@ import gzip
 import hashlib
 import logging
 import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,6 +113,31 @@ def tracks_path(
     )
 
 
+def _tmp_name(out: Path) -> Path:
+    """Unique per process across the cluster (PIDs repeat between nodes on shared storage)."""
+    return out.with_suffix(f".tmp{uuid.uuid4().hex}.npz")
+
+
+def _publish_once(tmp: Path, out: Path) -> None:
+    """Move a finished cache file into place unless another process already did.
+
+    Never replaces an existing file: readers keep cache files open (``np.load`` on an
+    ``.npz`` is lazy), and on NFS a file renamed over one that another client holds
+    open turns that client's reads into ESTALE ("Stale file handle"); four Platinum
+    benchmark jobs starting together on an empty resources directory failed this way.
+    ``os.link`` is atomic and fails if the target exists, NFS included.
+    """
+    try:
+        os.link(tmp, out)
+    except FileExistsError:
+        pass                      # built concurrently by another process: keep theirs
+    except OSError:               # no hard links on this file system
+        if not out.exists():
+            os.replace(tmp, out)
+            return
+    tmp.unlink(missing_ok=True)
+
+
 def build_tracks(
     fasta: str | Path,
     contigs: list[Contig],
@@ -133,9 +159,9 @@ def build_tracks(
             gc, nfrac = _seq_tracks(seq, bin_size)
             arrays[f"gc/{contig.name}"] = gc
             arrays[f"nfrac/{contig.name}"] = nfrac
-    tmp = out.with_suffix(f".tmp{os.getpid()}.npz")  # unique per process: concurrent
-    np.savez_compressed(tmp, **arrays)               # builders race safely via rename
-    tmp.rename(out)
+    tmp = _tmp_name(out)
+    np.savez_compressed(tmp, **arrays)
+    _publish_once(tmp, out)
     logger.info("Cached reference tracks: %s", out)
     return out
 
@@ -289,9 +315,9 @@ def build_mappability(
         )
         arrays[f"mean/{contig.name}"] = (total / width).astype(np.float32)
         arrays[f"unique/{contig.name}"] = (unique / width).astype(np.float32)
-    tmp = out.with_suffix(f".tmp{os.getpid()}.npz")
+    tmp = _tmp_name(out)
     np.savez_compressed(tmp, source=np.array(str(Path(bedgraph).name)), **arrays)
-    tmp.rename(out)
+    _publish_once(tmp, out)
     logger.info("Cached mappability track: %s", out)
     return out
 

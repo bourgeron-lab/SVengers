@@ -296,8 +296,9 @@ def plan_hg002(c: Ctx) -> list[Job]:
     out = c.root / "summary" / "hg002"
 
     def evaluate(ids: dict) -> str:
-        cmds = [f"O={sh(out)}", 'mkdir -p "$O"', 'export PATH="$(dirname "$PY"):$PATH"   # truvari of the env',
-                "fail=0"]
+        # the per-truth logs are written next to their out-dirs, before `bench compare` creates them
+        cmds = [f"O={sh(out)}", 'mkdir -p "$O"', f"mkdir -p {sh(A / 'eval')}",
+                'export PATH="$(dirname "$PY"):$PATH"   # truvari of the env', "fail=0"]
         for name, t in truths.items():
             d = A / "eval" / name
             cmds += [f"rm -rf {sh(d)}",

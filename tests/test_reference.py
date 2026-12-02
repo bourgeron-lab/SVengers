@@ -62,3 +62,23 @@ def test_interval_set_matches_across_contig_naming(tmp_path):
     iv2 = IntervalSet.from_bed(ucsc)
     assert iv2.overlap_fraction("1", 100, 200) == 1.0     # and the other way round
     assert iv2.overlap_fraction("chr1", 100, 200) == 1.0
+
+
+def test_cache_publish_never_replaces(tmp_path):
+    """A cache file already in place is kept (readers may hold it open; on NFS a
+    replacement turns their reads into ESTALE); the temporary file is removed."""
+    from svengers.reference import _publish_once, _tmp_name
+
+    out = tmp_path / "cache.npz"
+    out.write_bytes(b"first")
+    tmp = _tmp_name(out)
+    tmp.write_bytes(b"second")
+    _publish_once(tmp, out)
+    assert out.read_bytes() == b"first" and not tmp.exists()
+
+    fresh = tmp_path / "fresh.npz"
+    tmp2 = _tmp_name(fresh)
+    tmp2.write_bytes(b"x")
+    _publish_once(tmp2, fresh)
+    assert fresh.read_bytes() == b"x" and not tmp2.exists()
+    assert _tmp_name(out) != _tmp_name(out)
