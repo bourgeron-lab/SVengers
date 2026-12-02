@@ -31,6 +31,7 @@ from .reference import (
     GenomeBins,
     ReferenceTracks,
     build_bin_mask,
+    build_mappability,
     build_tracks,
     read_bed,
     read_fai,
@@ -317,6 +318,11 @@ def run_call(
     tracks = ReferenceTracks(
         build_tracks(fasta, [by_name[n] for n in call_names], bin_size, resources_dir)
     )
+    if config.reference.mappability_bedgraph:   # cached once per installation
+        build_mappability(
+            fasta, [by_name[n] for n in call_names], bin_size, resources_dir,
+            config.reference.mappability_bedgraph,
+        )
     exclude = read_bed(config.reference.exclude_bed) if config.reference.exclude_bed else None
 
     # ---- depth + masks

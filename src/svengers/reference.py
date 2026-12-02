@@ -153,6 +153,164 @@ class ReferenceTracks:
         return self._npz[f"nfrac/{contig}"]
 
 
+# ---------------------------------------------------------------------- mappability
+#
+# A GenMap bedGraph (``genmap map -K 100 -E 2 -bg``, design D-B1) gives, for the k-mer
+# starting at each position, 1 / (number of its occurrences within E errors in the
+# reference, both strands); 1 means unique. Positions the file does not cover (the
+# contig end, where no k-mer fits, or anything GenMap leaves out) count as 0. Per bin
+# we keep the mean of that value over all the bin's positions and the fraction of
+# positions whose value is exactly 1. Like the GC/N tracks this is a property of the
+# reference, cached once per installation, not stored per genome.
+
+_MAP_DIGEST_BYTES = 1 << 20
+
+
+def _file_digest(path: str | Path) -> str:
+    """Cheap content key: sha1 of the size, the first and the last MiB."""
+    path = Path(path)
+    size = path.stat().st_size
+    h = hashlib.sha1(str(size).encode())
+    with open(path, "rb") as fh:
+        h.update(fh.read(_MAP_DIGEST_BYTES))
+        if size > _MAP_DIGEST_BYTES:
+            fh.seek(max(size - _MAP_DIGEST_BYTES, _MAP_DIGEST_BYTES))
+            h.update(fh.read())
+    return h.hexdigest()[:12]
+
+
+def mappability_path(
+    resources_dir: str | Path,
+    fasta: str | Path,
+    bin_size: int,
+    contigs: list[Contig],
+    bedgraph: str | Path,
+) -> Path:
+    contig_key = hashlib.sha1("|".join(c.name for c in contigs).encode()).hexdigest()[:8]
+    return Path(resources_dir) / (
+        f"mappability_{reference_id(fasta)}_{bin_size}_{contig_key}_"
+        f"{_file_digest(bedgraph)}.npz"
+    )
+
+
+def _read_bedgraph_runs(
+    path: str | Path, wanted: set[str]
+) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """{contig: (starts, ends, values)} of a (b)gzipped or plain bedGraph."""
+    # Python lists only for the contig being read: each finished contig becomes arrays
+    # (a whole-genome GenMap file is ~92 M runs; all lists at once took 13 GB).
+    chunks: dict[str, list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = {}
+    lists: tuple[list[int], list[int], list[float]] = ([], [], [])
+    current: str | None = None
+
+    def flush() -> None:
+        if current is not None and lists[0]:
+            chunks.setdefault(current, []).append((
+                np.asarray(lists[0], dtype=np.int64), np.asarray(lists[1], dtype=np.int64),
+                np.asarray(lists[2], dtype=np.float64),
+            ))
+        for lst in lists:
+            lst.clear()
+
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt") as fh:
+        for line in fh:
+            if line.startswith(("#", "track", "browser")) or not line.strip():
+                continue
+            contig, start, end, value = line.split("\t", 4)[:4]
+            if contig != current:
+                flush()
+                current = contig
+            if contig in wanted:
+                lists[0].append(int(start))
+                lists[1].append(int(end))
+                lists[2].append(float(value))
+        flush()
+    out = {}
+    for contig, parts in chunks.items():   # a contig may come in several blocks
+        starts, ends, values = (np.concatenate(x) for x in zip(*parts, strict=True))
+        order = np.argsort(starts, kind="stable")
+        out[contig] = (starts[order], ends[order], values[order])
+    return out
+
+
+def _runs_bin_sums(
+    starts: np.ndarray, ends: np.ndarray, values: np.ndarray, length: int, bin_size: int
+) -> np.ndarray:
+    """Sum of a piecewise-constant signal over each bin of a contig.
+
+    Runs must not overlap. Through the cumulative integral F(x) = sum of the signal on
+    [0, x), evaluated at the bin edges, so the cost is O(runs + bins).
+    """
+    n_bins = -(-length // bin_size)
+    edges = np.minimum(np.arange(n_bins + 1, dtype=np.int64) * bin_size, length)
+    if len(starts) == 0:
+        return np.zeros(n_bins)
+    widths = (ends - starts).astype(np.float64)
+    before = np.concatenate([[0.0], np.cumsum(values * widths)])  # integral before run k
+    k = np.searchsorted(starts, edges, side="right") - 1          # last run starting <= x
+    kk = np.maximum(k, 0)
+    inside = np.clip(edges - starts[kk], 0, widths[kk])
+    integral = np.where(k >= 0, before[kk] + values[kk] * inside, 0.0)
+    return np.diff(integral)
+
+
+def build_mappability(
+    fasta: str | Path,
+    contigs: list[Contig],
+    bin_size: int,
+    resources_dir: str | Path,
+    bedgraph: str | Path,
+) -> Path:
+    """Compute and cache per-bin mappability (mean, unique fraction) from a GenMap
+    bedGraph. Contigs absent from the bedGraph get zeros (and a warning)."""
+    out = mappability_path(resources_dir, fasta, bin_size, contigs, bedgraph)
+    if out.exists():
+        return out
+    Path(resources_dir).mkdir(parents=True, exist_ok=True)
+    logger.info("Mappability track from %s (bin %d bp)", bedgraph, bin_size)
+    runs = _read_bedgraph_runs(bedgraph, {c.name for c in contigs})
+    arrays: dict[str, np.ndarray] = {}
+    for contig in contigs:
+        empty = np.empty(0, dtype=np.int64)
+        starts, ends, values = runs.get(contig.name, (empty, empty, np.empty(0)))
+        if len(starts) == 0:
+            logger.warning("Mappability: %s absent from %s, set to 0", contig.name, bedgraph)
+        if len(starts) > 1 and np.any(starts[1:] < ends[:-1]):
+            raise ValueError(f"{bedgraph}: overlapping intervals on {contig.name}")
+        ends = np.minimum(ends, contig.length)
+        n_bins = -(-contig.length // bin_size)
+        width = np.minimum(
+            np.arange(1, n_bins + 1, dtype=np.int64) * bin_size, contig.length
+        ) - np.arange(n_bins, dtype=np.int64) * bin_size
+        total = _runs_bin_sums(starts, ends, values, contig.length, bin_size)
+        unique = _runs_bin_sums(
+            starts, ends, (values == 1.0).astype(np.float64), contig.length, bin_size
+        )
+        arrays[f"mean/{contig.name}"] = (total / width).astype(np.float32)
+        arrays[f"unique/{contig.name}"] = (unique / width).astype(np.float32)
+    tmp = out.with_suffix(f".tmp{os.getpid()}.npz")
+    np.savez_compressed(tmp, source=np.array(str(Path(bedgraph).name)), **arrays)
+    tmp.rename(out)
+    logger.info("Cached mappability track: %s", out)
+    return out
+
+
+class MappabilityTracks:
+    """Lazy reader of the cached per-bin mappability."""
+
+    def __init__(self, path: str | Path):
+        self._npz = np.load(path)
+
+    def mean(self, contig: str) -> np.ndarray:
+        """Mean GenMap value (1 / occurrences of the k-mer) over the bin."""
+        return self._npz[f"mean/{contig}"]
+
+    def unique(self, contig: str) -> np.ndarray:
+        """Fraction of the bin's positions whose k-mer is unique."""
+        return self._npz[f"unique/{contig}"]
+
+
 # ---------------------------------------------------------------------------- BED masks
 
 

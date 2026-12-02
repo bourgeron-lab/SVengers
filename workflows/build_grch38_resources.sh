@@ -91,3 +91,23 @@ else
   log "MISMATCH: a source has changed since the paper; results will differ from the published ones"
   exit 1
 fi
+
+# 5. optional (3.0): mappability, GenMap k 100, E 2 on this exact FASTA (`mappability_bedgraph`,
+#    design D-B1). Set GENMAP=/path/to/genmap (1.3.0) to build it; needs bgzip and tabix.
+#    Measured on the GHFC cluster (32 threads): index 24 min, 32 GB RAM; map 13 min,
+#    15 GB RAM; bedGraph 3.1 GB, 727 MB bgzipped. Not read by the paper's models.
+if [ -n "${GENMAP:-}" ]; then
+  MAP=genmap_k100_e2.bedgraph.gz
+  if [ ! -s "$MAP" ]; then
+    log "GenMap index and map (k 100, E 2) of $FASTA"
+    [ -d genmap_idx ] || "$GENMAP" index -F "$FASTA" -I genmap_idx
+    "$GENMAP" map -K 100 -E 2 -T "${THREADS:-16}" -I genmap_idx -O genmap_k100_e2 -bg
+    bgzip -f genmap_k100_e2.bedgraph && tabix -f -p bed "$MAP"
+  fi
+  # checksum of the uncompressed content (the .gz bytes depend on the bgzip build)
+  if [ "$(bgzip -dc "$MAP" | md5sum | cut -d' ' -f1)" = 9bec2d1771b8439a68dc6c538511337b ]; then
+    log "OK: $MAP matches the GHFC build"
+  else
+    log "WARNING: $MAP differs from the GHFC build (GenMap version or FASTA?)"
+  fi
+fi
