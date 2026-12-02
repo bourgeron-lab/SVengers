@@ -497,7 +497,7 @@ def test_bruteforce_on_simulated_reads(sim_bruteforce):
 # ---------------------------------------------------------------------------------------
 # the scan against the brute force
 
-ENGINES = ["python"]
+ENGINES = ["python", "cython"]
 
 
 def _scan_tracks(path, fasta, contig, length, insert, config, count_depth, engine):

@@ -428,14 +428,13 @@ def scan_contig(
         if engine == "cython":
             n_reads = cscan.scan_records(
                 af, contig, params, buf, tids, depth_n, ins_sum, ins_n,
-                _mate_mapq, _first_sa,
+                allmq_n, span_diff, gap_diff, _mate_mapq, _first_sa, _mate_cigar_feature,
             )
-            ref = depth_allmq = None   # (the compiled loop does not count them yet)
         else:
             n_reads = _scan_records_py(af, contig, params, buf, tids, depth_n, ins_sum, ins_n,
                                        allmq_n, span_diff, gap_diff)
-            ref = {"span": _saturated(span_diff), "gap": _saturated(gap_diff)}
-            depth_allmq = allmq_n.astype(np.float32) if count_allmq else None
+    ref = {"span": _saturated(span_diff), "gap": _saturated(gap_diff)}
+    depth_allmq = allmq_n.astype(np.float32) if count_allmq else None
 
     b = buf
     pe = {
