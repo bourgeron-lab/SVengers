@@ -4,6 +4,8 @@
  "bin_size": 1000,
  "complete": true,
  "coverage": 30,
+ "depth_allmq_min_mapq": 0,
+ "depth_allmq_source": "scan-fallback",
  "depth_mad": 2.965,
  "depth_source": "bedgraph",
  "evidence_source": null,
@@ -20,6 +22,12 @@
  },
  "pon_mode": null,
  "read_length": 150,
+ "ref_gap_mate_rule": "span",
+ "ref_gap_stride": 100,
+ "ref_gap_z": 3,
+ "ref_span_anchor": 20,
+ "ref_span_min_mapq": 10,
+ "ref_span_stride": 25,
  "reference_id": "f4c36a07d4b5e260",
  "sample": "MUM",
  "schema_version": "0.8",
@@ -27,6 +35,7 @@
  "wave_score": null,
  "wave_score_pon": null
 }
+chr1/depth_allmq	(900,)	float32	b7956db64637d909
 chr1/depth_corr	(900,)	float32	38a701856c53fedb
 chr1/depth_raw	(900,)	float32	38a701856c53fedb
 chr1/mask	(900,)	bool	fa807c957eafe34b
@@ -52,12 +61,15 @@ chr1/pe/orient	(15,)	uint8	5322fecfc92a5e32
 chr1/pe/pos1	(15,)	uint32	48274b3e3fd60f01
 chr1/pe/pos2	(15,)	uint32	058b28fc87925f63
 chr1/pe/strand	(15,)	uint8	1be5fbb3d42d607a
+chr1/ref/gap	(9000,)	uint8	66ab248e79ec41a7
+chr1/ref/span	(36000,)	uint8	beb1fb828c4fbeb1
 chr1/sr/cliplen	(15,)	uint16	f3d8fb646cc3263b
 chr1/sr/mapq	(15,)	uint8	5ac0a8c0584f0598
 chr1/sr/pos	(15,)	uint32	32245968fd1f8678
 chr1/sr/seq_blob	(573,)	uint8	5b7d77d21b30d176
 chr1/sr/seq_offset	(16,)	uint64	aa8b3e0ed5dea7ff
 chr1/sr/side	(15,)	uint8	bc8230ea6d032f8d
+chr2/depth_allmq	(700,)	float32	649a4000c15f2bb2
 chr2/depth_corr	(700,)	float32	43e1bcbcaf114179
 chr2/depth_raw	(700,)	float32	43e1bcbcaf114179
 chr2/mask	(700,)	bool	182a1c0c5b24b5c7
@@ -83,12 +95,15 @@ chr2/pe/orient	(13,)	uint8	fc1df255dfe9a3d6
 chr2/pe/pos1	(13,)	uint32	0694468855ec0ddf
 chr2/pe/pos2	(13,)	uint32	b83cd31c41940ea2
 chr2/pe/strand	(13,)	uint8	fc1df255dfe9a3d6
+chr2/ref/gap	(7000,)	uint8	fa5547d99dbbab7a
+chr2/ref/span	(28000,)	uint8	0ca0c00a5be76692
 chr2/sr/cliplen	(25,)	uint16	0e6eb3de9b494b0d
 chr2/sr/mapq	(25,)	uint8	e524710615730c45
 chr2/sr/pos	(25,)	uint32	eb7a914b35a7ebad
 chr2/sr/seq_blob	(1085,)	uint8	5f7c59a6dc1dbef8
 chr2/sr/seq_offset	(26,)	uint64	a7d755caf442baa1
 chr2/sr/side	(25,)	uint8	176317aa6a9bdf8e
+chrX/depth_allmq	(3400,)	float32	508c32df5e8d696b
 chrX/depth_corr	(3400,)	float32	bb04f92845583ad4
 chrX/depth_raw	(3400,)	float32	bb04f92845583ad4
 chrX/mask	(3400,)	bool	ff79690e46aa533f
@@ -114,6 +129,8 @@ chrX/pe/orient	(13,)	uint8	dd46c3eebb1884ff
 chrX/pe/pos1	(13,)	uint32	91c6bfed6bcfd3c4
 chrX/pe/pos2	(13,)	uint32	34e2f0f79c8d7c61
 chrX/pe/strand	(13,)	uint8	e7ff1ec37dc902f0
+chrX/ref/gap	(34000,)	uint8	19bec378607c0746
+chrX/ref/span	(136000,)	uint8	db8ca5a85a08c5a6
 chrX/sr/cliplen	(10,)	uint16	691360c94af0e27c
 chrX/sr/mapq	(10,)	uint8	08e756ac8d73c354
 chrX/sr/pos	(10,)	uint32	ad0915aa0dca2177

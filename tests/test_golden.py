@@ -238,6 +238,30 @@ def test_text_genotype_tables_give_the_same_cohort_vcf(golden_run):
     assert len(binary.splitlines()) > 50
 
 
+@pytest.mark.parametrize("path", ["fast", "cram"])
+def test_reference_tracks_equal_the_bruteforce(golden_fixture, golden_run, path):
+    """The son's ref/span, ref/gap and depth_allmq, as `call` wrote them on both paths,
+    equal the brute-force reference (tests/ref_tracks_bruteforce.py) on chr2, which
+    carries a tandem duplication, a 500 bp deletion and an inversion."""
+    from ref_tracks_bruteforce import ref_tracks
+
+    from svengers.config import ExtractConfig
+    from svengers.extract.store import EvidenceStore, InsertModel
+
+    _, fx = golden_fixture
+    store = (golden_run / "run" / "samples" / "SON" / "SON.evidence.zarr" if path == "fast"
+             else golden_run / "cram_path" / "SON.evidence.zarr")
+    s = EvidenceStore(store)
+    insert = InsertModel(mu=s.meta["insert_mu"], sigma=s.meta["insert_sigma"], n_pairs=0,
+                         read_length=s.meta["read_length"])
+    want = ref_tracks(str(fx["samples"]["SON"]["bam"]), str(fx["fasta"]), "chr2", 700_000,
+                      insert, ExtractConfig(), count_depth=path == "cram")
+    assert np.array_equal(s.ref_span("chr2")["count"], want["span"])
+    assert np.array_equal(s.ref_gap("chr2")["count"], want["gap"])
+    assert np.array_equal(s.depth_allmq("chr2"), want["depth_allmq"])
+    assert 15 < np.median(want["span"]) < 30 and np.median(want["gap"]) > 5
+
+
 def test_fixture_events_are_called(golden_run):
     """Sanity of the fixture itself, independent of the expected files: the
     clear-cut deletions are found in the right carriers. If this fails, the
