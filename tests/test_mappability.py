@@ -114,3 +114,14 @@ def test_config_key(tmp_path):
     cfg = tmp_path / "c.toml"
     cfg.write_text('[reference]\nmappability_bedgraph = "/x/genmap.bedgraph.gz"\n')
     assert load_config(cfg).reference.mappability_bedgraph == "/x/genmap.bedgraph.gz"
+
+
+def test_contig_in_several_blocks(tmp_path, fasta):
+    """An unsorted file (a contig split by another) still gives the right sums."""
+    bg = tmp_path / "split.bedgraph"
+    bg.write_text("chr1\t0\t300\t1\nchr2\t0\t400\t0.5\nchr1\t300\t1037\t0.25\n")
+    contigs = [Contig("chr1", 1037, "autosome"), Contig("chr2", 400, "autosome")]
+    tracks = MappabilityTracks(build_mappability(fasta, contigs, 100, tmp_path / "r", bg))
+    mean, uniq = _bruteforce([(0, 300, 1.0), (300, 1037, 0.25)], 1037, 100)
+    assert np.allclose(tracks.mean("chr1"), mean) and np.allclose(tracks.unique("chr1"), uniq)
+    assert np.allclose(tracks.mean("chr2"), 0.5)

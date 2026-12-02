@@ -197,29 +197,40 @@ def _read_bedgraph_runs(
     path: str | Path, wanted: set[str]
 ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """{contig: (starts, ends, values)} of a (b)gzipped or plain bedGraph."""
-    runs: dict[str, tuple[list[int], list[int], list[float]]] = {}
+    # Python lists only for the contig being read: each finished contig becomes arrays
+    # (a whole-genome GenMap file is ~92 M runs; all lists at once took 13 GB).
+    chunks: dict[str, list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = {}
+    lists: tuple[list[int], list[int], list[float]] = ([], [], [])
+    current: str | None = None
+
+    def flush() -> None:
+        if current is not None and lists[0]:
+            chunks.setdefault(current, []).append((
+                np.asarray(lists[0], dtype=np.int64), np.asarray(lists[1], dtype=np.int64),
+                np.asarray(lists[2], dtype=np.float64),
+            ))
+        for lst in lists:
+            lst.clear()
+
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rt") as fh:
-        current, cur_runs = None, None
         for line in fh:
             if line.startswith(("#", "track", "browser")) or not line.strip():
                 continue
             contig, start, end, value = line.split("\t", 4)[:4]
             if contig != current:
+                flush()
                 current = contig
-                cur_runs = runs.setdefault(contig, ([], [], [])) if contig in wanted else None
-            if cur_runs is not None:
-                cur_runs[0].append(int(start))
-                cur_runs[1].append(int(end))
-                cur_runs[2].append(float(value))
+            if contig in wanted:
+                lists[0].append(int(start))
+                lists[1].append(int(end))
+                lists[2].append(float(value))
+        flush()
     out = {}
-    for contig, (s, e, v) in runs.items():
-        starts = np.asarray(s, dtype=np.int64)
+    for contig, parts in chunks.items():   # a contig may come in several blocks
+        starts, ends, values = (np.concatenate(x) for x in zip(*parts, strict=True))
         order = np.argsort(starts, kind="stable")
-        out[contig] = (
-            starts[order], np.asarray(e, dtype=np.int64)[order],
-            np.asarray(v, dtype=np.float64)[order],
-        )
+        out[contig] = (starts[order], ends[order], values[order])
     return out
 
 
