@@ -316,6 +316,11 @@ parallel worker processes) collects, from primary non-duplicate reads:
 With the fast path, depth comes from the 1 kb bedgraph instead. BAF comes from the VAF
 track or the SNV VCF.
 
+The per-read loop of this pass is compiled (Cython, `svengers.extract._cscan`, 2.2-3x
+faster than the Python loop it replaced). The Python loop stays as its reference, with the
+same evidence bit for bit: `[extract] scan_engine = "python"` in the configuration, or
+`svengers call --scan-engine python`, runs it (for checks and debugging; slower).
+
 **Bin mask and GC correction.** Bins with more than 10 % N, or more than half covered by
 the exclusion BED, are masked. Depth is GC-corrected with a multiplicative factor per
 2 %-GC stratum (median depth of the stratum against the global median, fitted on unmasked
@@ -1496,7 +1501,7 @@ Main keys (defaults):
 | section | keys |
 |---|---|
 | `[reference]` | `fasta`, `exclude_bed`, `segdup_bed`, `lcr_bed`, `pop_cov_stdev_bw`, `call_contigs` (chr1-22, chrX, chrY) |
-| `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `min_cigar_ins` (20), `aux_evidence` (false), `insert_z_discordant` (4.0), `baf_min_dp` (8) |
+| `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `min_cigar_ins` (20), `aux_evidence` (false), `scan_engine` (cython; python: the reference loop), `insert_z_discordant` (4.0), `baf_min_dp` (8) |
 | `[segment]` | `max_cn` (5), `transition` (1e-8), `min_bins` (3), `min_cn_posterior` (0.90), `max_masked_frac` (0.7), `baf_weight` (1.0), `pon_mode` (mask; GHFC: variance), `pon_spread_excess` (true), `pon_svd_robust` (false), `bridge_max_gap_bins` (3) |
 | `[breakpoint]` | `min_pe` (3), `min_sr` (2), `min_cigar_support` (3), `dup_junction_requires_sr` (true), `insert_shift_z` (3.5), `min_size` (50), `junction_only_max_size` (10000), `max_junction_size` (20 Mb), `hidden_splits` (true), `resolve_window` (2000), `resolve_min_identity` (0.85), `resolve_max_alignments` (150000) |
 | `[genotype]` | `junction_overdispersion` (0.75), `baf_overdispersion` (50), `het_prior` (1e-4), `hom_prior` (1e-6) |
@@ -1599,7 +1604,9 @@ Installation). After editing a `.pyx` file, rebuild: `uv sync` does it by itself
 --no-build-isolation -e .`. After a pysam upgrade in the environment, rebuild too (the
 import of `svengers.extract.cscan` says so). `uv build` (or `python -m build`) makes the
 sdist (Cython source, no generated C) and a platform wheel carrying the compiled module.
-The plan for porting the scan to Cython is in
+The scan's per-read loop is compiled (`scan_records`); its Python reference
+(`extract.scan_engine = "python"`) is kept, and `tests/test_scan_engines.py` checks that
+both give the same evidence bit for bit. Design and measurements:
 [docs/design/cython-scan.md](docs/design/cython-scan.md).
 
 Design notes, the decisions behind each component and the open work are in

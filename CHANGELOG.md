@@ -76,6 +76,19 @@ milestone.
   builds the extension in the conda and uv jobs, and a `wheel` job checks the wheel
   carries the compiled module and the sdist the `.pyx` only. The bioconda recipe is no
   longer `noarch`. Plan: [docs/design/cython-scan.md](docs/design/cython-scan.md).
+- **Compiled CRAM scan** (M2): the per-read loop of `scan_contig` runs in Cython
+  (`svengers.extract._cscan.scan_records`), reading flags, positions, CIGAR, sequence,
+  qualities and the MQ/SA tags from htslib's `bam1_t` without an `AlignedSegment` per
+  record, and filling the same typed buffers as before. Evidence, store and calls are
+  unchanged: the Python loop is kept as the reference (`[extract] scan_engine = "python"`,
+  or `svengers call --scan-engine python`; default `"cython"`), and
+  `tests/test_scan_engines.py` checks the two give every array bit for bit on BAM and
+  CRAM, aux on and off, with and without the read-start depth (hand-written edge cases
+  and randomized records); MQ and SA tags in unusual forms go through the Python helpers.
+  Scan time per record on a synthetic 30x contig (one process): BAM 844 → 353 ns, CRAM
+  747 → 260 ns (aux off) and 861 → 338 ns (aux on), 2.2-3x; what is left is htslib's
+  decoding (the loop adds 7-10 ns to it). Design and measurements:
+  [docs/design/cython-scan.md](docs/design/cython-scan.md).
 - CI on `dev/**` branches, uv-locked tests on Python 3.11 and 3.13; golden-output test on a
   simulated trio (`tests/test_golden.py`); `svengers.report` split into modules (pure move);
   one-command benchmark (`workflows/benchmark/`).

@@ -75,15 +75,27 @@ def call(
         None, help="Worker processes for the CRAM scan and the hidden-split realignment "
         "(default: 8, at most the CPUs allowed to this process)"
     ),
+    scan_engine: Optional[str] = typer.Option(
+        None, help="Per-read loop of the CRAM scan: cython (compiled, the default) or "
+        "python (the reference implementation, slower); same evidence. Overrides "
+        "[extract] scan_engine"
+    ),
 ) -> None:
     """Single-sample CNV calling: evidence extraction + segmentation -> VCF + evidence store."""
     from .call import run_call
+    from .config import SCAN_ENGINES
 
-    overrides: dict = {"reference": {}}
+    overrides: dict = {"reference": {}, "extract": {}}
     if fasta:
         overrides["reference"]["fasta"] = str(fasta)
     if exclude_bed:
         overrides["reference"]["exclude_bed"] = str(exclude_bed)
+    if scan_engine is not None:
+        if scan_engine not in SCAN_ENGINES:
+            raise typer.BadParameter(
+                f"must be one of {', '.join(SCAN_ENGINES)}", param_hint="--scan-engine"
+            )
+        overrides["extract"]["scan_engine"] = scan_engine
     config = load_config(config_file, **overrides)
 
     vcf, store = run_call(

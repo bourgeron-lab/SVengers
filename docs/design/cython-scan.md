@@ -1,7 +1,12 @@
 # Porting the CRAM scan to Cython
 
-Status: build system and first helpers in place (`src/svengers/extract/_cscan.pyx`,
-`tests/test_cscan.py`); `scan_contig` itself not ported yet. Decision: Cython, not Rust
+Status: done on `dev/3.0` (M2). `scan_contig`'s per-record loop is
+`_cscan.scan_records`, the default engine (`extract.scan_engine = "cython"`); the Python
+loop stays as its reference (`scan_engine = "python"`, `scan._scan_records_py`), and the
+two give the same evidence bit for bit (`tests/test_scan_engines.py`). What was built,
+how it differs from the plan below, and the measurements: "Implementation" at the end.
+Pending: the comparison on one chromosome of a real 30x CRAM, both engines (step 3 of
+"Bit-for-bit comparison"). Decision: Cython, not Rust
 (PyO3/rust-htslib, ROADMAP "Industrialization"): Cython reads the very `bam1_t` records
 pysam decodes, through pysam's C API, in the same process and with the same htslib, so
 the port changes the per-record loop and nothing else (no second htslib, no second CRAM
@@ -116,3 +121,111 @@ port is accepted), and the tests compare the two on the same files:
   lines that touch Python objects: the loop body should have none); line-level timing
   only in a development build (`linetrace=True` and `CYTHON_TRACE_NOGIL=1`), never in a
   release build.
+
+## Implementation (done)
+
+**Code.** `scan_contig` sets up the buffers (`scan.ScanBuffers`: the same `array.array`
+typecodes and byte blobs as before), the per-contig parameters (`scan.ScanParams`), the
+depth (int64) and insert-size (float64 sum, uint32 count) arrays, opens the file as before
+(`_open_reads`, same CRAM decoding options), then hands them to one of two loops and
+assembles `ContigEvidence` from the buffers (shared code, so dtypes and layouts cannot
+drift between engines):
+
+- `"cython"` (default): `_cscan.scan_records(af, contig, params, buffers, tids, depth_n,
+  ins_sum, ins_n, mate_mapq, first_sa)`. Iteration by `IteratorRowRegion.cnext()` /
+  `.retval` / `.b`, no `AlignedSegment`; every field read from `bam1_t` (`core.flag`,
+  `qual`, `pos`, `mtid`, `mpos`, `isize`, `l_qseq`, `n_cigar`, `bam_get_cigar`,
+  `bam_get_qual`, `bam_get_seq`/`bam_seqi` through a local copy of `seq_nt16_str`,
+  `bam_get_aux`). Appends go through `cpython.array.resize_smart` and a write through the
+  data pointer, sequences into the `bytearray` blobs (`PyByteArray_Resize` + decode in
+  place); the depth and insert track are incremented per record through typed
+  memoryviews. `reference_end` is `bam_endpos` re-done with `BAM_CIGAR_TYPE` (pos + 1 when
+  the CIGAR consumes no reference base, e.g. `100S`); the clip mean quality is `(double)sum
+  / (double)n` over Python's slice bounds (`py_slice`), 40.0 without qualities. The
+  module still links against nothing (htslib macros and pysam's cdef API only).
+  `cython -a`: inside the loop only error paths and the aux fallbacks touch Python.
+- `"python"`: `scan._scan_records_py`, the former loop unchanged apart from reading its
+  locals from `ScanParams`/`ScanBuffers` (the batch sizes of its depth and insert buffers
+  are module constants, `_DEPTH_FLUSH`, `_INSERT_FLUSH`, so a test can flush often).
+
+**Aux tags** (`extract.aux_evidence` only). `find_aux` walks the aux block as
+`bam_aux_get` does and returns the first tag of the name, or "absent"; MQ of an integer
+type (c C s S i I, non-negative) is capped at 255 in C; an SA of type Z, ASCII, with at
+least five fields in its first alignment, pos and mapQ plain digits (1-10) and pos - 1
+within uint32 is parsed in C (contig name looked up in the same `tids` dict). Everything
+else (float, string or array MQ, a negative MQ, SA with spaces, signs, underscores, more
+digits, fewer fields; a malformed aux block) goes through `makeAlignedSegment` and the
+Python helpers `scan._mate_mapq` / `scan._first_sa`, then `array.append`: the result, or
+the exception, is the Python loop's.
+
+**Departures from the plan above.** Parameters pass as the `ScanParams` dataclass, read
+once into a C struct (thresholds as doubles: compared with integers below 2**53 the
+comparison is Python's, int or float threshold alike; bin sizes through
+`operator.index`). The depth and insert track are counted per record, not buffered. Where
+the Python loop raises (a read start outside the depth bins: `np.bincount` broadcast; a
+template midpoint outside the insert track: `np.add.at`; a value that does not fit its
+`array` typecode), the compiled loop raises the same exception type, at the record rather
+than at the next buffer flush. `scan_engine` is a configuration key
+(`[extract] scan_engine`, checked in `ExtractConfig`) and a `call --scan-engine` option,
+and `scan_contig(..., engine=)` for tests.
+
+**Not reproduced, by design.** CIGAR operation codes 10-15 (invalid; htslib's SAM
+parser refuses them, its BAM reader does not): pysam's `cigarstring` indexes past the end
+of `"MIDNSHP=XB"` for them (undefined behaviour), so whether the Python loop's "S/D/I in
+the CIGAR string" test fires is not defined; the compiled loop treats them as neither.
+Records whose CIGAR and sequence lengths differ cannot be read at all (htslib refuses
+them on BAM and CRAM), so the Python slice semantics kept for them (`py_slice`) are
+defensive only.
+
+**Equivalence tests** (`tests/test_scan_engines.py`, 105 tests, ~5 s): both engines on the
+same files, every array of `ContigEvidence` compared by dtype, shape and bytes (float32
+depth and insert sums included), the clip and insertion blobs and offsets, `n_reads`, and
+which optional groups are present (`sa`, `pe/mate_mapq` with aux only). Matrix: BAM and
+CRAM × aux off/on × read-start depth on (CRAM path) / off (fast path) × default
+thresholds / a set that moves every threshold (odd bin sizes 37 and 53, MAPQ 0 accepted,
+merge gap 0, fractional clip quality 20.5, 5 kb span limit, z 2.5) × the three contigs
+(mates on lower and higher tids). Hand-written records: skipped and supplementary flags,
+MAPQ at both thresholds, clips at 9-16 bp, hard clips outside soft clips, `100S` and `15S`
+(single-operation CIGARs: both clips, reference end pos + 1), clip qualities exactly at,
+just below and around fractional thresholds, missing qualities and missing sequences,
+clips over 65,535 bp, D runs merged at gaps 0, 5, 30 (exactly) and 31, I inside and after
+runs, N, =, X, P, leading D and I, pairs DEL / concordant / INV ++ and -- / DUP at and
+around the discordant threshold, the same-position tie on both strands, mates on other
+contigs and on none (-1), one-end-anchored reads, template lengths 0, 1, 99,999, 100,000
+and negative, reads at both ends of the contig, MQ in every aux type, 14 SA forms (parsed
+in C or in Python) behind tags of every type (A c C s S i I f d Z H B); on BAM only, the
+records CRAM refuses (mapped without CIGAR, B operations, `d` tags). Randomized: 5 seeds ×
+8,000 records (random flags, 1-12-operation CIGARs over S H I D N P = X and B, random or
+missing qualities, missing sequences, MQ and SA forms, other tags in random order, mates
+anywhere), each contig scanned. Failure parity: negative/NaN/non-numeric/array MQ, SA
+with too few fields, pos 0, non-numeric pos, negative MAPQ, pos beyond uint32, a read
+outside the depth bins, a template midpoint outside the track: same exception type in
+both. Plus the Python loop's flushes (batch sizes 3 and 2), the default engine, the TOML
+key and the CLI option. Mutations of the compiled loop fail tens of these tests each
+(merge gap `<=` to `<`; the SA strand test; the pos + 1 rule and the MQ cap together). The
+golden-output test passes unchanged with the compiled loop as default.
+
+**Measurements** (Apple M4 Max, Python 3.14, pysam 0.24.1, one process; synthetic
+coordinate-sorted files of simulated reads: 150 bp reads, 400 ± 40 bp
+fragments, bwa-like tags RG AS XS MC MQ, SA on half the clipped reads, XA on 5 %; best of 3
+alternating runs; ns per record fetched, 4.0 M records on a 20 Mb contig at 30x with 5 %
+of reads clipped):
+
+| file | path | aux | Python loop | Cython loop | speed-up | iteration alone |
+|---|---|---|---|---|---|---|
+| BAM | CRAM path (depth) | off | 844 | 353 | 2.39 | 346 |
+| BAM | fast path | off | 793 | 353 | 2.25 | 346 |
+| BAM | CRAM path | on | 878 | 357 | 2.46 | 346 |
+| BAM | fast path | on | 822 | 355 | 2.31 | 346 |
+| CRAM | CRAM path | off | 747 | 260 | 2.88 | 253 |
+| CRAM | fast path | off | 692 | 260 | 2.67 | 253 |
+| CRAM | CRAM path | on | 861 | 338 | 2.55 | 328 |
+| CRAM | fast path | on | 810 | 338 | 2.40 | 328 |
+
+"Iteration alone" is `count_flags` over the same file with the same decoding options:
+htslib's decoding plus a flag test. The compiled loop adds 7-10 ns per record to it,
+against 440-550 ns for the Python loop: the scan is now the CRAM (BAM) decoding. On a
+junction-dense file (0.67 M records, 25 % clipped, CRAM): 942 → 315 ns (aux off, 2.99x),
+1162 → 428 ns (aux on, 2.72x), iteration alone 299 and 398 ns. Every run above compared
+the two engines' outputs: identical. Still to do: the same on one chromosome of a real
+30x CRAM, and the share of the scan in a whole `svengers call` on the cluster.
