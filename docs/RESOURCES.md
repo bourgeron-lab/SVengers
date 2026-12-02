@@ -31,6 +31,27 @@ with pysam.
 GC content and N fraction per bin are computed from the FASTA on first use and
 cached in the `--resources` directory of `svengers call`.
 
+### Mappability (3.0, optional)
+
+`mappability_bedgraph` = `genmap_k100_e2.bedgraph.gz` (+ `.tbi`): GenMap 1.3.0
+([Pockrandt et al. 2020](https://doi.org/10.1093/bioinformatics/btaa222), BSD-3-Clause)
+run by us on the FASTA above with k = 100 and E = 2 (design note
+`docs/design/store-0.8-reference-reads-and-depth.md`, decision D-B1). Each position holds
+1 / (number of occurrences of the 100-mer starting there, within 2 errors, both strands);
+positions absent from the file (N runs, contig ends) count as 0. Built by step 5 of
+`workflows/build_grch38_resources.sh` (`GENMAP=/path/to/genmap`): index 24 min and 32 GB
+RAM, map 13 min and 15 GB RAM on 32 threads; 3.1 GB of bedGraph, 727 MB bgzipped. The
+uncompressed content has md5 `9bec2d1771b8439a68dc6c538511337b` (the `.gz` bytes depend
+on the bgzip build). Being our own derived data, it can be redistributed.
+
+`svengers call` turns it into two values per bin, cached in `--resources` once per bin
+size (~2 min and 4.7 GB for GRCh38): the mean of the GenMap value and the fraction of
+uniquely mappable positions (`reference.MappabilityTracks`). No calling step reads them
+yet; they are for mappability-aware calling in segmental duplications. Cross-check on
+GRCh38, 1 kb bins without N: the non-unique fraction follows the GIAB v3.5
+`GRCh38_lowmappabilityall` cover with Pearson r = 0.991; bins outside those regions are
+99.9 % unique on average, bins at least 90 % inside them 4 %.
+
 ### `selfchain-LCR.hg38.bed`
 
 The recipe of the [slivar wiki](https://github.com/brentp/slivar/wiki/finding-deletions-in-parent-child-duos)

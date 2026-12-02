@@ -7,6 +7,9 @@ exclude_bed = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/clinsv/refdata
 segdup_bed = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/clinsv/refdata-b38/tracks/GRCh38GenomicSuperDup.bed.gz"
 lcr_bed = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/selfchain-LCR.hg38.bed"
 pop_cov_stdev_bw = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/clinsv/refdata-b38/tracks/popCovStdev.bw"
+# 3.0: GenMap k 100, E 2 on the FASTA above (docs/RESOURCES.md); `call` caches per-bin
+# mappability in --resources on first use (~2 min, 4.7 GB). Not read by calling yet.
+mappability_bedgraph = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/svengers/mappability/genmap_k100_e2.bedgraph.gz"
 
 [filter]
 # models/v15 in production (v2.3): v12b's labels and recipe (30 features,

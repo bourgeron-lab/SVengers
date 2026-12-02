@@ -17,6 +17,17 @@ milestone.
   `svengers train` writes both formats. `svengers filter` no longer imports scikit-learn.
   The pickles stay next to the new files for now. Tests: `tests/test_model_portable.py`.
   Format and verification: [docs/MODEL.md](docs/MODEL.md#model-files).
+- **Mappability per bin** (M2, design D-B1). New `[reference] mappability_bedgraph`: a
+  GenMap bedGraph (k 100, E 2) of the reference FASTA, recipe in step 5 of
+  `workflows/build_grch38_resources.sh`. When set, `call` caches per bin the mean GenMap
+  value and the fraction of uniquely mappable positions in `--resources`, like the GC/N
+  tracks (`reference.build_mappability`, `MappabilityTracks`); nothing in the store and
+  no calling change yet. `configs/ghfc.toml` points at the GHFC build. Details and the
+  cross-check against GIAB: [docs/RESOURCES.md](docs/RESOURCES.md#mappability-30-optional).
+- **Production panel rebuilt as PoN 0.3**: `dp_founders299.pon03.zarr`, from the same 299
+  stores as the 0.2 panel; the 182 profile arrays are identical to the 0.2 panel's and a
+  real call gives the same VCF and store with either. The Nextflow default `params.pon`
+  now points at it.
 - **Panel of normals schema 0.3** (M2). `call` with `--pon` keeps the GC-corrected
   depth before the panel as `<contig>/depth_gc` (its `depth_corr` is the PoN-normalised
   depth; without a PoN nothing changes and no `depth_gc` is written). `pon build`
