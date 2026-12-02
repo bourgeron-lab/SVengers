@@ -212,7 +212,7 @@ class GenotypeConfig:
     # carrier with d of p copies is d rho / (d rho + p - d) for a deletion
     # (1 - eps2 when d = p) and d rho / (d rho + p) for a tandem duplication (its
     # reference junctions stay); ref_eps0 at 0/0. rho (alt per ref efficiency),
-    # kappa (concentration) and eps2 by size class of junction_size_edges.
+    # kappa (concentration) and eps2 by size class of ref_size_edges.
     # Fitted on HG002 (decision D-A7): reads and pairs counted from the
     # production-path store at the 10,732 autosomal GIAB v5.0q deletions of the
     # benchmark regions and 264 null sites, breakpoints refined to the genome's
@@ -225,6 +225,7 @@ class GenotypeConfig:
     # 0.79 (>= 5 kb), useless below 1 kb (a short deletion's alt pairs look
     # concordant), hence ref_pair_min_bp.
     ref_channel: bool = True
+    ref_size_edges: tuple[int, ...] = (150, 300, 1000, 5000)
     ref_rho_reads: tuple[float, ...] = (0.60, 0.54, 0.62, 0.43, 0.42)
     ref_kappa_reads: tuple[float, ...] = (1.7, 1.9, 2.3, 2.7, 1.4)
     ref_eps2_reads: tuple[float, ...] = (0.467, 0.354, 0.096, 0.095, 0.115)
@@ -266,12 +267,16 @@ class GenotypeConfig:
                 f"[genotype] junction_rate_het, junction_rate_hom and junction_overdispersion "
                 f"need {n} values (one per size class of junction_size_edges)"
             )
-        for name in ("ref_rho_reads", "ref_kappa_reads", "ref_eps2_reads", "ref_rho_pairs",
-                     "ref_kappa_pairs", "ref_eps2_pairs"):
-            if len(getattr(self, name)) != n:
-                raise ValueError(f"[genotype] {name} needs {n} values (one per size class)")
         if list(self.junction_size_edges) != sorted(self.junction_size_edges):
             raise ValueError("[genotype] junction_size_edges must be increasing")
+        m = len(self.ref_size_edges) + 1
+        for name in ("ref_rho_reads", "ref_kappa_reads", "ref_eps2_reads", "ref_rho_pairs",
+                     "ref_kappa_pairs", "ref_eps2_pairs"):
+            if len(getattr(self, name)) != m:
+                raise ValueError(f"[genotype] {name} needs {m} values (one per size class "
+                                 "of ref_size_edges)")
+        if list(self.ref_size_edges) != sorted(self.ref_size_edges):
+            raise ValueError("[genotype] ref_size_edges must be increasing")
 
     def junction_params(self, size: int, dosage: int) -> tuple[float, float]:
         """(expected support per unit of haploid coverage, NB overdispersion) of a
@@ -283,7 +288,7 @@ class GenotypeConfig:
 
     def ref_params(self, size: int, channel: str) -> tuple[float, float, float]:
         """(rho, kappa, eps2) of the beta-binomial for `channel` ("reads" or "pairs")."""
-        k = bisect.bisect_right(self.junction_size_edges, size)
+        k = bisect.bisect_right(self.ref_size_edges, size)
         if channel == "reads":
             return (float(self.ref_rho_reads[k]), float(self.ref_kappa_reads[k]),
                     float(self.ref_eps2_reads[k]))

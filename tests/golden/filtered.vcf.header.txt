@@ -20,6 +20,8 @@
 ##FORMAT=<ID=IZ,Number=1,Type=Float,Description="Insert-size-shift z-score (INSERT-source calls)">
 ##FORMAT=<ID=PE,Number=1,Type=Integer,Description="Supporting discordant pairs">
 ##FORMAT=<ID=RD,Number=1,Type=Float,Description="Mean GC-corrected copy ratio over the call">
+##FORMAT=<ID=RP,Number=1,Type=Integer,Description="Reference pairs spanning the two breakpoints (store ref/gap)">
+##FORMAT=<ID=RR,Number=1,Type=Integer,Description="Reference reads spanning the two breakpoints (store ref/span)">
 ##FORMAT=<ID=SQ,Number=1,Type=Float,Description="Calibrated variant quality from the SVengers filter (phred)">
 ##FORMAT=<ID=SR,Number=1,Type=Integer,Description="Supporting split/clipped reads">
 ##INFO=<ID=CIEND,Number=2,Type=Integer,Description="Confidence interval around END">
