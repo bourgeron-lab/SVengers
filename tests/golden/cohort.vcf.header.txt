@@ -25,6 +25,7 @@
 ##INFO=<ID=DN_FRAC,Number=1,Type=Float,Description="DN_TRIO over the carrier children of the trios">
 ##INFO=<ID=DN_NODEPTH,Number=1,Type=Integer,Description="DN_TRIO children whose RD does not support the SV type (DEL RD > 0.75, DUP RD < 1.25)">
 ##INFO=<ID=DN_TRIO,Number=1,Type=Integer,Description="Carrier children (trio GQ >= 20) whose parents are both 0/0 (autosomes)">
+##INFO=<ID=EM_AF,Number=1,Type=Float,Description="Alt-allele frequency the per-site genotype priors used (EM over the genotype likelihoods of every sample; GT/GQ are posteriors at Hardy-Weinberg priors)">
 ##INFO=<ID=END,Number=1,Type=Integer,Description="End position">
 ##INFO=<ID=GTR_DISC,Number=1,Type=Float,Description="Absolute discordance between nominating-sample count and re-genotyped carriers (only the 'fewer carriers than nominations' direction is flagged)">
 ##INFO=<ID=HWE_P,Number=1,Type=Float,Description="Founder Hardy-Weinberg exact p-value">

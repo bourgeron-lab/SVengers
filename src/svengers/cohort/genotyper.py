@@ -33,9 +33,22 @@ GENOTYPE_COLUMNS = [
     "sample", "gt", "gq", "cn", "cnq", "rd", "pe", "sr", "cig", "baf_n", "baf_dev",
     "own",  # 1: this sample's own passing call nominated the site (sites.members.tsv.gz)
     "rq",   # reference quality from the likelihood alone (flat prior), for de novo checks
+    "pl",   # phred genotype likelihoods 0/0,0/1,1/1 (flat prior; 255: impossible), for
+            # the cohort's per-site priors (cohort-filter)
 ]
 
 _SR_TOL = 100  # bp tolerance around site breakpoints for SR support
+
+
+def pl_string(gl: tuple[float, ...]) -> str:
+    """Phred-scaled genotype likelihoods "0/0,0/1,1/1" (0 for the best, capped at
+    254); a haploid site (0, 1) is written "0/0,255,1/1" (255: impossible)."""
+    if not gl:
+        return ""
+    ph = [min(254, int(round(-10.0 * g / np.log(10.0)))) for g in gl]
+    if len(ph) == 2:
+        ph = [ph[0], 255, ph[1]]
+    return ",".join(str(x) for x in ph)
 
 
 class StoreGenotyper:
@@ -231,7 +244,7 @@ class StoreGenotyper:
             "rd": round(call.mean_ratio, 4) if not np.isnan(call.mean_ratio) else "",
             "pe": pe, "sr": sr, "cig": cig, "baf_n": call.baf_n,
             "baf_dev": round(call.baf_dev, 4) if not np.isnan(call.baf_dev) else "",
-            "own": int(own), "rq": call.rq,
+            "own": int(own), "rq": call.rq, "pl": pl_string(call.gl),
         }
 
 

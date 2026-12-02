@@ -53,6 +53,9 @@ class CNVCall:
     gt_alt: tuple[int, int] = (-1, -1)
     gq_alt: int = 0
     rq: int = -1   # reference quality from the likelihood alone (flat prior); -1 unknown
+    # log-likelihood of each genotype (flat prior, max 0): (0/0, 0/1, 1/1), or
+    # (0, 1) on a haploid contig; what the cohort's per-site priors re-weigh
+    gl: tuple[float, ...] = ()
     sq: float = float("nan")         # calibrated quality from the ML filter
 
     filters: list[str] = field(default_factory=list)

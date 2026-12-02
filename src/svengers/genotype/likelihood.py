@@ -257,6 +257,7 @@ class Genotyper:
         # parents look like confirmed de novo
         lik = logp - self._priors(data.ploidy)
         lik -= lik.max()
+        call.gl = tuple(float(x) for x in lik)
         p_flat = np.exp(lik)
         p_flat /= p_flat.sum()
         call.rq = int(min(99, -10 * np.log10(max(1 - p_flat[0], 1e-10))))

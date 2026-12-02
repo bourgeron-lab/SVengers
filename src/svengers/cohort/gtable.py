@@ -21,9 +21,12 @@ cig       uint16   CIGAR-gap reads, saturating
 baf_n     uint16   informative heterozygous sites, saturating
 baf_dev   uint16   mean |VAF - 0.5| x 10000 (65535)
 flags     uint8    bit 0: genotyped (the TSV had a row), bit 1: own call
+pl0..pl2  uint8    phred likelihood of 0/0, 0/1, 1/1, flat prior (255: unknown
+                   or impossible, as 0/1 on a haploid contig); optional (3.0):
+                   tables written before have none, and read as all 255
 ========  =======  =======================================================
 
-21 bytes per site (the text table: ~100). Metadata members (0-d arrays):
+24 bytes per site (the text table: ~100). Metadata members (0-d arrays):
 ``format`` (FORMAT_TAG), ``sample``, ``n_sites``, ``sites_digest`` (the
 site list it was made from, :func:`SiteList.digest`: a table genotyped on
 another sites VCF is refused), ``n_genotyped`` (rows with flag bit 0),
@@ -61,6 +64,13 @@ COLUMNS: dict[str, tuple[np.dtype, object]] = {
     "baf_dev": (np.dtype(np.uint16), 65535),
     "flags": (np.dtype(np.uint8), 0),
 }
+# optional columns (3.0): absent from tables written before, read as their default
+OPTIONAL_COLUMNS: dict[str, tuple[np.dtype, object]] = {
+    "pl0": (np.dtype(np.uint8), 255),
+    "pl1": (np.dtype(np.uint8), 255),
+    "pl2": (np.dtype(np.uint8), 255),
+}
+ALL_COLUMNS = {**COLUMNS, **OPTIONAL_COLUMNS}
 FLAG_GENOTYPED = 1
 FLAG_OWN = 2
 SCALE = 10000   # cnq and baf_dev: 4 decimals, as the text table rounds them
@@ -113,7 +123,7 @@ class TableBuilder:
 
     def __init__(self, n_sites: int):
         self.n = n_sites
-        self.cols = {k: np.full(n_sites, fill, dtype=dt) for k, (dt, fill) in COLUMNS.items()}
+        self.cols = {k: np.full(n_sites, fill, dtype=dt) for k, (dt, fill) in ALL_COLUMNS.items()}
 
     def set_row(self, i: int, row: dict) -> None:
         """``row``: a genotype row as the genotypers return it (GENOTYPE_COLUMNS)."""
@@ -136,6 +146,10 @@ class TableBuilder:
         if row["baf_dev"] not in (None, ""):
             c["baf_dev"][i] = round(float(row["baf_dev"]) * SCALE)
         c["flags"][i] = FLAG_GENOTYPED | (FLAG_OWN if int(row["own"]) else 0)
+        pl = row.get("pl")
+        if pl:
+            for k, v in enumerate(str(pl).split(",")[:3]):
+                c[f"pl{k}"][i] = min(int(v), 255)
 
     def save(self, path: str | Path, sample: str, sites_digest: str, ploidy_x: int = -1) -> None:
         n_gt = int((self.cols["flags"] & FLAG_GENOTYPED).astype(bool).sum())
@@ -151,7 +165,8 @@ def save_table(path: str | Path, cols: dict[str, np.ndarray], sample: str, sites
         "n_genotyped": np.array(n_genotyped, dtype=np.int64),
         "ploidy_x": np.array(ploidy_x, dtype=np.int8),
     }
-    arrays = {k: np.ascontiguousarray(cols[k], dtype=COLUMNS[k][0]) for k in COLUMNS}
+    arrays = {k: np.ascontiguousarray(cols[k], dtype=ALL_COLUMNS[k][0])
+              for k in ALL_COLUMNS if k in cols}
     tmp = f"{path}.tmp"
     with open(tmp, "wb") as fh:   # a file object: np.savez appends no suffix
         np.savez(fh, **meta, **arrays)
@@ -180,7 +195,7 @@ class GenotypeTable:
         meta: dict[str, np.ndarray] = {}
         with open(self.path, "rb") as fh:
             for name, (dtype, shape, offset) in self.layout.items():
-                if name not in COLUMNS:
+                if name not in ALL_COLUMNS:
                     count = int(np.prod(shape, dtype=np.int64))
                     fh.seek(offset)
                     meta[name] = np.frombuffer(fh.read(count * dtype.itemsize),
@@ -197,16 +212,31 @@ class GenotypeTable:
         self.cols: dict[str, np.ndarray] = {}
         if mapped:
             mm = np.memmap(self.path, dtype=np.uint8, mode="r")
-            for name in COLUMNS:
+            for name in (k for k in ALL_COLUMNS if k in self.layout):
                 dtype, shape, offset = self.layout[name]
                 nbytes = int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
                 self.cols[name] = mm[offset:offset + nbytes].view(dtype).reshape(shape)
 
+    def has(self, column: str) -> bool:
+        return column in self.layout
+
     def __getitem__(self, column: str) -> np.ndarray:
+        if column not in self.layout:   # an optional column this table predates
+            dt, fill = ALL_COLUMNS[column]
+            return np.full(self.n_sites, fill, dtype=dt)
         return self.cols[column] if self.mapped else self.rows(column, 0, self.n_sites)
 
     def block(self, names, i0: int, i1: int) -> dict[str, np.ndarray]:
-        """Rows [i0, i1) of the columns ``names``."""
+        """Rows [i0, i1) of the columns ``names`` (an optional column the table
+        predates comes back filled with its default)."""
+        absent = [k for k in names if k not in self.layout]
+        if absent:
+            out = self.block([k for k in names if k in self.layout], i0, i1) if \
+                len(absent) < len(names) else {}
+            for k in absent:
+                dt, fill = ALL_COLUMNS[k]
+                out[k] = np.full(i1 - i0, fill, dtype=dt)
+            return out
         if self.mapped:
             return {k: self.cols[k][i0:i1] for k in names}
         out = {}
@@ -231,7 +261,7 @@ class GenotypeTable:
         """Rows ``idx`` (sorted indices) of the columns ``names``: one read of
         the span they cover."""
         if len(idx) == 0:
-            return {k: np.zeros(0, dtype=COLUMNS[k][0]) for k in names}
+            return {k: np.zeros(0, dtype=ALL_COLUMNS[k][0]) for k in names}
         lo, hi = int(idx[0]), int(idx[-1]) + 1
         span = self.block(names, lo, hi)
         return {k: v[idx - lo] for k, v in span.items()}
@@ -329,7 +359,7 @@ def tsv_to_table(tsv: str | Path, out: str | Path, site_idx: dict[str, int], n_s
     of other sites dropped), with the values `cohort-filter` read from the
     text: returns the sample name ('' for a table without rows, which
     `cohort-filter` leaves out as it always has)."""
-    cols = {k: np.full(n_sites, fill, dtype=dt) for k, (dt, fill) in COLUMNS.items()}
+    cols = {k: np.full(n_sites, fill, dtype=dt) for k, (dt, fill) in ALL_COLUMNS.items()}
     nalt, gq, cn, rd = cols["nalt"], cols["gq"], cols["cn"], cols["rd"]
     pe, sr, rq, flags = cols["pe"], cols["sr"], cols["rq"], cols["flags"]
     sample = ""
@@ -339,6 +369,7 @@ def tsv_to_table(tsv: str | Path, out: str | Path, site_idx: dict[str, int], n_s
         c_site, c_sample, c_gt = col["site_id"], col["sample"], col["gt"]
         c_gq, c_cn, c_rd, c_pe, c_sr = col["gq"], col["cn"], col["rd"], col["pe"], col["sr"]
         c_rq = col.get("rq")
+        c_pl = col.get("pl")
         for line in fh:
             if not line.strip("\r\n"):
                 continue   # csv.DictReader skipped blank lines
@@ -361,5 +392,8 @@ def tsv_to_table(tsv: str | Path, out: str | Path, site_idx: dict[str, int], n_s
             sr[i] = min(int(f[c_sr]), 65535)
             if c_rq is not None and c_rq < len(f) and f[c_rq] not in ("", "-1"):
                 rq[i] = min(int(f[c_rq]), 99)
+            if c_pl is not None and c_pl < len(f) and f[c_pl]:
+                for k, v in enumerate(f[c_pl].split(",")[:3]):
+                    cols[f"pl{k}"][i] = min(int(v), 255)
     save_table(out, cols, sample, sites_digest, int(flags.astype(bool).sum()))
     return sample

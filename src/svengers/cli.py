@@ -530,6 +530,10 @@ def cohort_filter(
         False, "--mmap/--no-mmap",
         help="Read the genotype tables through memory maps instead of positioned reads (same speed; the mapped pages count in each worker's RSS)",
     ),
+    hwe_priors: bool = typer.Option(
+        True, "--hwe-priors/--no-hwe-priors",
+        help="Re-weigh GT/GQ with per-site Hardy-Weinberg priors at the site's EM allele frequency (tables with genotype likelihoods); off: the per-sample genotypes as they are",
+    ),
 ) -> None:
     """Assemble genotype tables into a cohort VCF with AF/HWE/artifact metrics.
     With a --pedigree, the trios flag LowTransmission and DeNovoExcess sites."""
@@ -560,7 +564,7 @@ def cohort_filter(
             "denovo_excess_frac": denovo_excess_frac,
             "denovo_rd_del": denovo_rd_del, "denovo_rd_dup": denovo_rd_dup,
         },
-        jobs=resolve_jobs(jobs), mmap=mmap,
+        jobs=resolve_jobs(jobs), mmap=mmap, hwe_priors=hwe_priors,
     )
     typer.echo(
         f"{counts['sites']} sites, {counts['pass']} PASS, {counts['artifact']} CohortArtifact "
