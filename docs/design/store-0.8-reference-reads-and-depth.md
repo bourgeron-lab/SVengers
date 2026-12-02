@@ -131,9 +131,18 @@ non-N sequence, written as zarr v3 arrays with the store's default codec
     pairs with `|tlen - mu| <= 3 sigma` (the store's insert model), both mates
     MAPQ >= 10 (mate MAPQ from 0.8), whose unsequenced gap `[end of leftmost read,
     start of mate)` contains `g`. Counted once, from the leftmost read. Disjoint
-    from `ref/span` (no read covers a gap position).
+    from `ref/span` (no read covers a gap position). **Pairs with a junction
+    feature on either mate are left out**, as for `ref/span`: the leftmost read's
+    own clip, deletion or insertion is known in the same loop iteration; the
+    mate's is read from its CIGAR in the `MC` tag (a soft clip >= `min_clip_len`,
+    a D/N run >= `min_cigar_sv`, with 0.8 an I run >= the insertion threshold).
+    When a CRAM has no `MC` tag, the mate counts as clipped if its aligned span
+    `pos + tlen - mate_start` is shorter than the read length minus `min_clip_len`.
+    The mate's clip base quality is not known at the leftmost read, so this test is
+    a little stricter than the `sr/` rule (it also leaves out pairs whose mate has a
+    low-quality clip).
   - attrs: `ref_span_stride`, `ref_span_anchor`, `ref_span_min_mapq`,
-    `ref_gap_stride`, `ref_gap_z`.
+    `ref_gap_stride`, `ref_gap_z`, `ref_gap_mate_rule` (`mc` or `span`).
 - **How counts at a breakpoint are read**: linear interpolation between the two grid
   values around `p`, at the site's start and end, summed (reads); same for pairs.
 - **Size** [measured, synthetic, zarr default codec]:
@@ -158,8 +167,12 @@ non-N sequence, written as zarr v3 arrays with the store's default codec
   concordance test; supplementary records are not counted. Leaving the reads with a
   recorded clip or deletion out of the track matters for the **sampled** track:
   without it, the clipped reads of a carrier form a sharp V around the breakpoint
-  that a 32 bp grid interpolates badly. Genotype accuracy (beta-binomial, flat
-  prior; appendix B):
+  that a 32 bp grid interpolates badly. The same holds for pairs: in a carrier,
+  a concordant pair whose mate is clipped at the junction has a gap that reaches
+  to ~20 bp of the breakpoint, and would be counted as reference there at any
+  stride; hence the mate test of `ref/gap`. Appendix B describes its pair track as
+  every concordant pair within 3 sigma, without this test: its effect is not
+  measured. Genotype accuracy (beta-binomial, flat prior; appendix B):
 
   | read track | 60 bp | 150 bp | 300 bp | 1 kb | 5 kb |
   |---|---|---|---|---|---|
@@ -189,10 +202,12 @@ non-N sequence, written as zarr v3 arrays with the store's default codec
   without clips, for whom the exact position matters less.
 - **Cost at call time** [estimate]: per counted read, two integer appends to a
   buffer (grid start and end index), flushed with `np.add.at` per million, as the
-  read-start depth buffer of the CRAM path; per leftmost concordant pair, two more.
-  The reads with a recorded feature are known in the same loop iteration, at no
-  extra cost. Python overhead ~5-10 % of the scan (to be measured with the
-  `extract/scan.py` profile of the roadmap); negligible in a compiled scan. Memory:
+  read-start depth buffer of the CRAM path; per leftmost concordant pair, two more,
+  plus a scan of the mate's `MC` CIGAR string (a few operations; the aux tags are
+  decoded anyway in 0.8 for the mate MAPQ). The reads with a recorded feature are
+  known in the same loop iteration, at no extra cost. Python overhead ~5-10 % of
+  the scan (to be measured with the `extract/scan.py` profile of the roadmap);
+  negligible in a compiled scan. Memory:
   an int32 grid difference array per contig, 40 MB for chr1 at stride 25 and 10 MB
   at stride 100 [computed].
 - **Cost in the cohort genotyper**: per site x genome, four interpolations,
@@ -455,7 +470,8 @@ Changes in SVengers: manifest column `depth_bedgraph_q0` discovered as
 - **Mate MAPQ**: lets `ref/gap` require both mates MAPQ >= 10, like a discordant
   pair would. Without it, only the leftmost read's MAPQ is known. Decoding the `MQ`
   tag means adding aux tags to the CRAM `required_fields` (today aux tags are not
-  decoded) [code]: the cost is 0.8's, A1 only reuses it.
+  decoded) [code]: the cost is 0.8's, A1 only reuses it, and reads the mate CIGAR
+  (`MC`) from the same decoded tags to leave out pairs with a clipped mate.
 - **SA partners**: the primary of a split read is already clipped (and left out of
   `ref/span`); supplementary records stay uncounted. SA partner positions are a
   third source for moving a site's breakpoint to this genome's own junction
@@ -478,7 +494,8 @@ Changes in SVengers: manifest column `depth_bedgraph_q0` discovered as
   [estimate].
 - The semantics must be written down once (anchor, MAPQ, flags, block splitting,
   0-based grid at multiples of the stride, half-open aligned ends, saturation at
-  255, which recorded features exclude a read) and tested bit for bit: a
+  255, which recorded features exclude a read, and the `MC` / aligned-span test
+  that excludes a pair) and tested bit for bit: a
   brute-force pysam reference implementation on the golden simulation
   (`tests/golden_sim.py`) gives the expected arrays for both the Python and the
   compiled scan.
@@ -512,10 +529,10 @@ Problem A
   400 bp and more, where the read track at 25 bp and depth already give 0.99-1.00.
   In a carrier, the gap count of the alt haplotype vanishes for about a read length
   (~150 bp) on each side of a breakpoint, so grid points at most 100 bp away mostly
-  stay in that flat stretch. The exception is the concordant pairs whose mate is
-  clipped at the junction: `ref/gap` does not leave them out, and they are counted
-  up to ~20 bp from the breakpoint at any stride. 50 bp would double the array (+16 MB per genome, ~43 GB over
-  2,670 genomes). To revisit if step 2 or the calibration (step 9) shows the pair
+  stay in that flat stretch. The concordant pairs whose mate is clipped at the
+  junction, which would reach to ~20 bp of the breakpoint at any stride, are left
+  out of `ref/gap` (A1). 50 bp would double the array (+16 MB per genome, ~43 GB
+  over 2,670 genomes). To revisit if step 2 or the calibration (step 9) shows the pair
   channel limited by sampling.
 - **D-A3. Anchor k?** 15 / **20** / 25 bp (larger is safer against microhomology and
   aligner extension, smaller keeps more reads).
