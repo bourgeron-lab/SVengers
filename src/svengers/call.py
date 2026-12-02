@@ -115,7 +115,8 @@ def _hidden_splits(name: str) -> list:
     from .breakpoints.resolve import recover_junctions
 
     store, lengths, fasta, bp = _HIDDEN_CTX
-    ev = contig_evidence(EvidenceStore(store), name, lengths[name], with_seq=True)
+    ev = contig_evidence(EvidenceStore(store, check_complete=False), name, lengths[name],
+                         with_seq=True)
     with pysam.FastaFile(fasta) as fa:
         ref_arr = np.frombuffer(fa.fetch(name).upper().encode(), dtype=np.uint8)
     return recover_junctions(ev.sr, ev.sr_seq, ref_arr, bp)
@@ -132,22 +133,30 @@ def _junction_source(path: str, lengths: dict[str, int]) -> tuple[EvidenceStore,
     return src, insert
 
 
-def contig_evidence(src: EvidenceStore, name: str, length: int, with_seq: bool = False):
+def contig_evidence(src: EvidenceStore, name: str, length: int, with_seq: bool = False,
+                    full: bool = False):
     """One contig's junction evidence (a ContigEvidence without the depth)
     read back from an evidence store. The store keeps each table sorted by
     position (stable): the order every consumer sorts the scan's tables to.
-    ``with_seq``: the clip sequences too, packed."""
+    ``with_seq``: the clip sequences too, packed. ``full``: the optional
+    evidence of schema 0.8 too, when the store has it (what a re-call copies;
+    the calling itself reads none of it)."""
     from .extract.scan import ContigEvidence
     from .extract.store import PackedSeqs
 
     ev = ContigEvidence(contig=name, depth=np.zeros(0, np.float32))
     if src.has_contig(name) and src.has_junction_evidence(name):
-        ev.pe = src.pe(name, 0, length + 1)
+        ev.pe = src.pe(name, 0, length + 1, extra=full)
         ev.sr = src.sr(name, 0, length + 1)
         if with_seq:
             ev.sr_seq = src.sr_seqs(name, 0, length + 1)
-        ev.cig = src.cig(name, 0, length + 1)
+        ev.cig = src.cig(name, 0, length + 1, extra=full)
         ev.ins = src.ins(name) or {}
+        if full:
+            ev.oea = src.oea(name, 0, length + 1)
+            ev.cig_ins = src.cig_ins(name, 0, length + 1)
+            ev.cig_ins_seq = src.cig_ins_seqs(name, 0, length + 1)
+            ev.sa = src.sa(name, 0, length + 1)
     else:
         ev.pe = {k: np.array([], np.uint32) for k in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
         ev.sr = {k: np.array([], np.uint32) for k in ("pos", "side", "mapq", "cliplen")}
@@ -171,7 +180,7 @@ def evidence_from_store(path: str, lengths: dict[str, int]):
     src, insert = _junction_source(path, lengths)
     out = {}
     for name, length in lengths.items():
-        ev = contig_evidence(src, name, length, with_seq=True)
+        ev = contig_evidence(src, name, length, with_seq=True, full=True)
         ev.sr_seq = list(ev.sr_seq)
         out[name] = ev
     return insert, out
@@ -382,6 +391,9 @@ def run_call(
         insert_mu=insert.mu,
         insert_sigma=insert.sigma,
         insert_n_pairs=insert.n_pairs,
+        # median read length of the insert-size fit (a re-call: the source's)
+        read_length=(insert.read_length if cram else
+                     source.read_length if source is not None else None),
         wave_score=wave_score,
         wave_by_contig={k: round(v, 4) for k, v in wave_by_contig.items()},
         wave_score_pon=wave_score_pon,
@@ -407,11 +419,12 @@ def run_call(
             from .extract.scan import write_contig_evidence
 
             write_contig_evidence(
-                writer, contig_evidence(source, name, lengths[name], with_seq=True)
+                writer, contig_evidence(source, name, lengths[name], with_seq=True, full=True)
             )
     # from here the junction evidence is read back from the run's own store,
     # one contig at a time
-    run_store = EvidenceStore(store_path) if (cram or evidence_store) else None
+    run_store = (EvidenceStore(store_path, check_complete=False)
+                 if (cram or evidence_store) else None)
 
     # ---- segmentation, junctions, reconciliation, genotyping
     # sequence coverage estimate (for the junction-support Poisson rate)
@@ -518,4 +531,6 @@ def run_call(
     write_vcf(calls, [by_name[n] for n in call_names], sample, vcf_path, command,
               karyotype=karyo["karyotype"] if karyo else None, aneuploidies=aneu)
     logger.info("%s: %d calls -> %s", sample, len(calls), vcf_path)
+    # the last step: the store and the VCF are both written
+    writer.set_meta(complete=True)
     return vcf_path, store_path

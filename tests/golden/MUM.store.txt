@@ -2,6 +2,7 @@
  "aneuploidies": null,
  "baf_source": "vaf-bedgraph",
  "bin_size": 1000,
+ "complete": true,
  "coverage": 30,
  "depth_mad": 2.965,
  "depth_source": "bedgraph",
@@ -18,9 +19,10 @@
   "chrX": 2
  },
  "pon_mode": null,
+ "read_length": 150,
  "reference_id": "f4c36a07d4b5e260",
  "sample": "MUM",
- "schema_version": "0.7",
+ "schema_version": "0.8",
  "wave_by_contig": {},
  "wave_score": null,
  "wave_score_pon": null
@@ -31,15 +33,25 @@ chr1/mask	(900,)	bool	fa807c957eafe34b
 chr1/baf/dp	(577,)	uint16	66a94c7d9f19401f
 chr1/baf/pos	(577,)	uint32	a858ec5f19de3334
 chr1/baf/vaf	(577,)	float32	adf55a46711eba5a
+chr1/cig/end	(10,)	uint32	3391c5e537ffdd3c
+chr1/cig/net	(10,)	int32	a64685f7e41050fc
 chr1/cig/pos	(10,)	uint32	fe2b7aa89ab5669d
 chr1/cig/svlen	(10,)	uint32	a64685f7e41050fc
+chr1/cig_ins/len	(0,)	uint32	e3b0c44298fc1c14
+chr1/cig_ins/pos	(0,)	uint32	e3b0c44298fc1c14
+chr1/cig_ins/seq_blob	(0,)	uint8	e3b0c44298fc1c14
+chr1/cig_ins/seq_offset	(1,)	uint64	af5570f5a1810b7a
 chr1/ins/n	(9000,)	uint32	1430c3b8df8dd1d0
 chr1/ins/sum	(9000,)	float32	579954eed66e75e0
+chr1/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
+chr1/oea/pos	(0,)	uint32	e3b0c44298fc1c14
+chr1/oea/strand	(0,)	uint8	e3b0c44298fc1c14
 chr1/pe/mapq	(15,)	uint8	5ac0a8c0584f0598
 chr1/pe/mate_tid	(15,)	int32	5dcc1b5872dd9ff1
 chr1/pe/orient	(15,)	uint8	5322fecfc92a5e32
 chr1/pe/pos1	(15,)	uint32	48274b3e3fd60f01
 chr1/pe/pos2	(15,)	uint32	058b28fc87925f63
+chr1/pe/strand	(15,)	uint8	1be5fbb3d42d607a
 chr1/sr/cliplen	(15,)	uint16	f3d8fb646cc3263b
 chr1/sr/mapq	(15,)	uint8	5ac0a8c0584f0598
 chr1/sr/pos	(15,)	uint32	32245968fd1f8678
@@ -52,15 +64,25 @@ chr2/mask	(700,)	bool	182a1c0c5b24b5c7
 chr2/baf/dp	(437,)	uint16	f845fcd3b7f00f32
 chr2/baf/pos	(437,)	uint32	bcbaba8a3e2d0034
 chr2/baf/vaf	(437,)	float32	690356b95565fc2d
+chr2/cig/end	(0,)	uint32	e3b0c44298fc1c14
+chr2/cig/net	(0,)	int32	e3b0c44298fc1c14
 chr2/cig/pos	(0,)	uint32	e3b0c44298fc1c14
 chr2/cig/svlen	(0,)	uint32	e3b0c44298fc1c14
+chr2/cig_ins/len	(0,)	uint32	e3b0c44298fc1c14
+chr2/cig_ins/pos	(0,)	uint32	e3b0c44298fc1c14
+chr2/cig_ins/seq_blob	(0,)	uint8	e3b0c44298fc1c14
+chr2/cig_ins/seq_offset	(1,)	uint64	af5570f5a1810b7a
 chr2/ins/n	(7000,)	uint32	e3a3c5912d4b5f8b
 chr2/ins/sum	(7000,)	float32	38a827e22910464d
+chr2/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
+chr2/oea/pos	(0,)	uint32	e3b0c44298fc1c14
+chr2/oea/strand	(0,)	uint8	e3b0c44298fc1c14
 chr2/pe/mapq	(13,)	uint8	ad7a0324ee7cf9c9
 chr2/pe/mate_tid	(13,)	int32	c9d6b71ddb12ea95
 chr2/pe/orient	(13,)	uint8	fc1df255dfe9a3d6
 chr2/pe/pos1	(13,)	uint32	0694468855ec0ddf
 chr2/pe/pos2	(13,)	uint32	b83cd31c41940ea2
+chr2/pe/strand	(13,)	uint8	fc1df255dfe9a3d6
 chr2/sr/cliplen	(25,)	uint16	0e6eb3de9b494b0d
 chr2/sr/mapq	(25,)	uint8	e524710615730c45
 chr2/sr/pos	(25,)	uint32	eb7a914b35a7ebad
@@ -73,15 +95,25 @@ chrX/mask	(3400,)	bool	ff79690e46aa533f
 chrX/baf/dp	(390,)	uint16	679879a045a4fc04
 chrX/baf/pos	(390,)	uint32	1a24c4957e467b55
 chrX/baf/vaf	(390,)	float32	e69fdefbed6a566a
+chrX/cig/end	(0,)	uint32	e3b0c44298fc1c14
+chrX/cig/net	(0,)	int32	e3b0c44298fc1c14
 chrX/cig/pos	(0,)	uint32	e3b0c44298fc1c14
 chrX/cig/svlen	(0,)	uint32	e3b0c44298fc1c14
+chrX/cig_ins/len	(0,)	uint32	e3b0c44298fc1c14
+chrX/cig_ins/pos	(0,)	uint32	e3b0c44298fc1c14
+chrX/cig_ins/seq_blob	(0,)	uint8	e3b0c44298fc1c14
+chrX/cig_ins/seq_offset	(1,)	uint64	af5570f5a1810b7a
 chrX/ins/n	(34000,)	uint32	1216a43cb6da8a29
 chrX/ins/sum	(34000,)	float32	cff49bbdea5dc4ee
+chrX/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
+chrX/oea/pos	(0,)	uint32	e3b0c44298fc1c14
+chrX/oea/strand	(0,)	uint8	e3b0c44298fc1c14
 chrX/pe/mapq	(13,)	uint8	ad7a0324ee7cf9c9
 chrX/pe/mate_tid	(13,)	int32	1dec46180be89691
 chrX/pe/orient	(13,)	uint8	dd46c3eebb1884ff
 chrX/pe/pos1	(13,)	uint32	91c6bfed6bcfd3c4
 chrX/pe/pos2	(13,)	uint32	34e2f0f79c8d7c61
+chrX/pe/strand	(13,)	uint8	e7ff1ec37dc902f0
 chrX/sr/cliplen	(10,)	uint16	691360c94af0e27c
 chrX/sr/mapq	(10,)	uint8	08e756ac8d73c354
 chrX/sr/pos	(10,)	uint32	ad0915aa0dca2177

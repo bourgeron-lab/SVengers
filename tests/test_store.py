@@ -209,3 +209,44 @@ def test_packed_seqs_write_like_lists(tmp_path):
         assert a[k].dtype == b[k].dtype and np.array_equal(a[k][:], b[k][:])
     got = stores[1].sr_seqs("chr1", 100, 600)
     assert list(got) == stores[0].sr("chr1", 100, 600, with_seq=True)["seq"]
+
+
+def test_schema_07_store_reads_without_the_08_arrays(store, tmp_path):
+    """A schema 0.7 store (no strand, oea, cig_ins, cig end/net, sa,
+    read_length, complete): every 0.8 reader leaves the array out or returns
+    None; the re-call's reader gives no 0.8 group and writing it back makes
+    none up; `svengers baf` keeps such a store at 0.7 and moves an older one
+    to 0.7 (what it wrote before 0.8), a 0.8 store staying 0.8."""
+    import zarr
+
+    from svengers.call import contig_evidence
+    from svengers.extract.baf import backfill_baf
+    from svengers.extract.scan import write_contig_evidence
+
+    root = zarr.open_group(str(store.path), mode="r+")
+    del root.attrs["complete"]
+    root.attrs["schema_version"] = "0.7"
+    s = EvidenceStore(store.path)
+    assert not s.complete and s.read_length is None
+    assert sorted(s.pe("chr1", 0, 10_000, extra=True)) == ["mapq", "mate_tid", "orient", "pos1", "pos2"]
+    assert sorted(s.cig("chr1", 0, 10_000, extra=True)) == ["pos", "svlen"]
+    assert s.oea("chr1", 0, 10_000) is None and s.sa("chr1", 0, 10_000) is None
+    assert s.cig_ins("chr1", 0, 10_000) is None and s.cig_ins_seqs("chr1", 0, 10_000) is None
+
+    ev = contig_evidence(s, "chr1", 10_000, with_seq=True, full=True)
+    assert ev.oea is None and ev.cig_ins is None and ev.sa is None and "strand" not in ev.pe
+    w = EvidenceStoreWriter(tmp_path / "again.zarr", "S1", "deadbeef", 100)
+    write_contig_evidence(w, ev)
+    groups = sorted(zarr.open_group(str(tmp_path / "again.zarr"), mode="r")["chr1"].group_keys())
+    assert groups == ["cig", "pe", "sr"]
+
+    vcf = tmp_path / "S1.vcf.gz"
+    _snv_vcf(vcf, [("chr1", 101, "A", "G", 45.0, "PASS", (14, 16))])
+    backfill_baf(store.path, str(vcf))
+    assert EvidenceStore(store.path).meta["schema_version"] == "0.7"
+    root.attrs["schema_version"] = "0.5"
+    backfill_baf(store.path, str(vcf), force=True)
+    assert EvidenceStore(store.path).meta["schema_version"] == "0.7"
+    root.attrs["schema_version"] = "0.8"
+    backfill_baf(store.path, str(vcf), force=True)
+    assert EvidenceStore(store.path).meta["schema_version"] == "0.8"

@@ -4,7 +4,8 @@ One Zarr group per sample holding everything downstream stages need, so that
 filtering and cohort re-genotyping NEVER re-read the CRAM:
 
     /                      attrs: schema, sample, reference_id, bin_size,
-                                  insert_mu, insert_sigma, mean_depth, ...
+                                  insert_mu, insert_sigma, mean_depth, ...,
+                                  read_length, complete (0.8)
     <contig>/depth_raw     float32[n_bins]   raw binned depth
     <contig>/depth_corr    float32[n_bins]   GC-corrected depth (same units)
     <contig>/depth_gc      float32[n_bins]   GC-corrected depth before the PoN (only
@@ -13,7 +14,27 @@ filtering and cohort re-genotyping NEVER re-read the CRAM:
     <contig>/mask          bool[n_bins]      bins excluded from depth modeling
     <contig>/baf/{pos,vaf,dp}                B-allele fraction at het-callable sites
     <contig>/pe/{pos1,pos2,mate_tid,orient,mapq}   discordant pairs, sorted by pos1
-    <contig>/sr/{pos,side,mapq,cliplen}            clipped reads, sorted by pos
+    <contig>/sr/{pos,side,mapq,cliplen,seq_offset,seq_blob}
+                                                   clipped reads, sorted by pos
+    <contig>/cig/{pos,svlen}                       merged CIGAR deletion runs
+    <contig>/ins/{sum,n}                           binned insert-size track
+
+Schema 0.8 adds, every one optional for readers (absent on older stores and
+on a re-call from one; the aux ones also without extract.aux_evidence):
+
+    <contig>/pe/strand     uint8   bit 0 the pos1 read is reverse, bit 1 its mate
+    <contig>/pe/mate_mapq  uint8   the MQ tag, 255 = absent                 (aux)
+    <contig>/cig/end       uint32  reference end of the run (after its last D)
+    <contig>/cig/net       int32   sum of D minus the I inside the run
+    <contig>/oea/{pos uint32, strand uint8, mapq uint8}
+                                   one-end-anchored reads (mate unmapped)
+    <contig>/cig_ins/{pos uint32, len uint32, seq_offset uint64, seq_blob uint8}
+                                   CIGAR insertions >= extract.min_cigar_ins
+    <contig>/sa/{pos uint32, side uint8, sa_tid int32, sa_pos uint32,
+                 sa_strand uint8, sa_mapq uint8}                            (aux)
+                                   first SA alignment of clipped primary reads
+
+Every table is sorted by its first position (stable: scan order on ties).
 
 PE orientation codes: 0 = DEL-like (+/- long insert), 1 = DUP-like everted (-/+),
 2 = INV-like (same strand), 3 = inter-contig. SR side: 0 = clip on the left of
@@ -24,6 +45,7 @@ Estimated size: 80-120 MB per 35x genome at 100 bp bins -> ~1 TB for 10k samples
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +54,9 @@ from typing import Any
 import numpy as np
 import zarr
 
-SCHEMA_VERSION = "0.7"
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = "0.8"
 # 0.2 adds optional sr clip sequences; 0.3 adds large CIGAR deletions (cig/);
 # 0.4 adds wave QC meta (wave_score, wave_by_contig — absent on older stores)
 # 0.5: wave_score is measured before the PoN; wave_score_pon (after it) and
@@ -42,9 +66,20 @@ SCHEMA_VERSION = "0.7"
 # 0.7: optional <contig>/pon_sd (per-bin relative population spread, PoN
 # variance mode), read by the genotypers, <contig>/pon_refminor (bins where
 # GRCh38 carries the minor allele, read against the reference); pon_mode attr
-SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7"}
+# 0.8: more scan evidence, all optional for readers: pe/strand, oea/,
+# cig_ins/, cig/end and cig/net; pe/mate_mapq and sa/ with
+# extract.aux_evidence; attrs read_length and complete (true once the call
+# finished)
+SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"}
 
 PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3
+# pe/strand bits (schema 0.8): the recorded read (pos1) is reverse / its mate is
+PE_STRAND_REVERSE, PE_STRAND_MATE_REVERSE = 1, 2
+# pe arrays a store may lack: absent before 0.8; mate_mapq with extract.aux_evidence only
+PE_OPTIONAL = ("strand", "mate_mapq")
+MATE_MAPQ_ABSENT = 255          # pe/mate_mapq of a read without an MQ tag
+SA_FIELDS = ("pos", "side", "sa_tid", "sa_pos", "sa_strand", "sa_mapq")
+CIG_OPTIONAL = ("end", "net")   # cig arrays a store may lack (absent before 0.8)
 SR_LEFT_CLIP, SR_RIGHT_CLIP = 0, 1
 
 _DEPTH_CHUNK = 262_144   # bins per chunk (~26 Mb of genome at 100 bp bins)
@@ -130,6 +165,18 @@ def write_baf_group(contig_group: zarr.Group, pos: np.ndarray, vaf: np.ndarray,
     _create_array(g, "dp", dp[order].astype(np.uint16), _EVENT_CHUNK)
 
 
+def _write_seqs(group: zarr.Group, seqs: list[bytes] | PackedSeqs | None,
+                order: np.ndarray) -> None:
+    """seq_offset/seq_blob of a table's sequences, in the table's sorted
+    order (nothing when there are none, or not one per row)."""
+    if seqs is not None and len(seqs) == len(order):
+        if not isinstance(seqs, PackedSeqs):
+            seqs = PackedSeqs.from_list(seqs)
+        ordered = seqs.take(order)
+        _create_array(group, "seq_offset", ordered.offsets, _EVENT_CHUNK)
+        _create_array(group, "seq_blob", ordered.blob, _EVENT_CHUNK * 8)
+
+
 class EvidenceStoreWriter:
     @classmethod
     def append(cls, path: str | Path) -> EvidenceStoreWriter:
@@ -151,6 +198,8 @@ class EvidenceStoreWriter:
             reference_id=reference_id,
             bin_size=bin_size,
             created=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            # set to true as the last step of a successful call (schema 0.8)
+            complete=False,
         )
 
     def set_meta(self, **kwargs: Any) -> None:
@@ -193,7 +242,13 @@ class EvidenceStoreWriter:
         mate_tid: np.ndarray,
         orient: np.ndarray,
         mapq: np.ndarray,
+        strand: np.ndarray | None = None,
+        mate_mapq: np.ndarray | None = None,
     ) -> None:
+        """Schema 0.8, optional (not written when None: a re-call from an
+        older store, or a scan without extract.aux_evidence): ``strand``, bit
+        0 the recorded read is reverse, bit 1 its mate is; ``mate_mapq``, the
+        MQ tag, 255 when absent."""
         order = np.argsort(pos1, kind="stable")
         g = self._contig(contig).create_group("pe")
         _create_array(g, "pos1", pos1[order].astype(np.uint32), _EVENT_CHUNK)
@@ -201,17 +256,79 @@ class EvidenceStoreWriter:
         _create_array(g, "mate_tid", mate_tid[order].astype(np.int32), _EVENT_CHUNK)
         _create_array(g, "orient", orient[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
+        if strand is not None:
+            _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
+        if mate_mapq is not None:
+            _create_array(g, "mate_mapq", mate_mapq[order].astype(np.uint8), _EVENT_CHUNK)
+
+    def write_sa(
+        self,
+        contig: str,
+        pos: np.ndarray,
+        side: np.ndarray,
+        sa_tid: np.ndarray,
+        sa_pos: np.ndarray,
+        sa_strand: np.ndarray,
+        sa_mapq: np.ndarray,
+    ) -> None:
+        """<contig>/sa/ (schema 0.8, extract.aux_evidence): per primary read
+        with an SA tag and a soft clip >= min_clip_len, its clip (``pos``,
+        ``side``: as in sr/, the longer clip) and the first alignment of its
+        SA (contig index, 0-based position, strand 1 = '-', MAPQ). Sorted by
+        pos."""
+        order = np.argsort(pos, kind="stable")
+        g = self._contig(contig).create_group("sa")
+        _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "side", side[order].astype(np.uint8), _EVENT_CHUNK)
+        _create_array(g, "sa_tid", sa_tid[order].astype(np.int32), _EVENT_CHUNK)
+        _create_array(g, "sa_pos", sa_pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "sa_strand", sa_strand[order].astype(np.uint8), _EVENT_CHUNK)
+        _create_array(g, "sa_mapq", sa_mapq[order].astype(np.uint8), _EVENT_CHUNK)
+
+    def write_oea(self, contig: str, pos: np.ndarray, strand: np.ndarray,
+                  mapq: np.ndarray) -> None:
+        """<contig>/oea/{pos,strand,mapq} (schema 0.8): one-end-anchored
+        reads, sorted by position."""
+        order = np.argsort(pos, kind="stable")
+        g = self._contig(contig).create_group("oea")
+        _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
+        _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
 
     def write_ins(self, contig: str, sum: np.ndarray, n: np.ndarray) -> None:  # noqa: A002
         g = self._contig(contig).create_group("ins")
         _create_array(g, "sum", sum.astype(np.float32), _DEPTH_CHUNK)
         _create_array(g, "n", n.astype(np.uint32), _DEPTH_CHUNK)
 
-    def write_cig(self, contig: str, pos: np.ndarray, svlen: np.ndarray) -> None:
+    def write_cig(self, contig: str, pos: np.ndarray, svlen: np.ndarray,
+                  end: np.ndarray | None = None, net: np.ndarray | None = None) -> None:
+        """Merged CIGAR deletion runs: start and sum of D (``svlen``);
+        ``end`` (reference end) and ``net`` (D minus the I inside the run),
+        schema 0.8, written when given."""
         order = np.argsort(pos, kind="stable")
         g = self._contig(contig).create_group("cig")
         _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
         _create_array(g, "svlen", svlen[order].astype(np.uint32), _EVENT_CHUNK)
+        if end is not None:
+            _create_array(g, "end", end[order].astype(np.uint32), _EVENT_CHUNK)
+        if net is not None:
+            _create_array(g, "net", net[order].astype(np.int32), _EVENT_CHUNK)
+
+    def write_cig_ins(
+        self,
+        contig: str,
+        pos: np.ndarray,
+        len: np.ndarray,  # noqa: A002 (the array's name)
+        seqs: list[bytes] | PackedSeqs | None = None,
+    ) -> None:
+        """<contig>/cig_ins/{pos,len,seq_offset,seq_blob} (schema 0.8):
+        large CIGAR insertions and their inserted bases, sorted by position
+        (packed as the clip sequences of sr/)."""
+        order = np.argsort(pos, kind="stable")
+        g = self._contig(contig).create_group("cig_ins")
+        _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
+        _create_array(g, "len", len[order].astype(np.uint32), _EVENT_CHUNK)
+        _write_seqs(g, seqs, order)
 
     def write_sr(
         self,
@@ -228,18 +345,21 @@ class EvidenceStoreWriter:
         _create_array(g, "side", side[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "cliplen", cliplen[order].astype(np.uint16), _EVENT_CHUNK)
-        if seqs is not None and len(seqs) == len(pos):
-            if not isinstance(seqs, PackedSeqs):
-                seqs = PackedSeqs.from_list(seqs)
-            ordered = seqs.take(order)
-            _create_array(g, "seq_offset", ordered.offsets, _EVENT_CHUNK)
-            _create_array(g, "seq_blob", ordered.blob, _EVENT_CHUNK * 8)
+        _write_seqs(g, seqs, order)
+
+
+_WARNED_INCOMPLETE: set[str] = set()
 
 
 class EvidenceStore:
-    """Read-side API — the contract used by filter and cohort stages."""
+    """Read-side API — the contract used by filter and cohort stages.
 
-    def __init__(self, path: str | Path):
+    ``check_complete``: log a warning (once per store and process) when the
+    store is not marked complete; the call reading its own store while
+    writing it turns it off. Every array of schema 0.8 is optional here:
+    its reader returns None, or leaves it out, on a store without it."""
+
+    def __init__(self, path: str | Path, check_complete: bool = True):
         self.path = Path(path)
         self.root = zarr.open_group(str(self.path), mode="r")
         self.meta: dict[str, Any] = dict(self.root.attrs)
@@ -249,6 +369,28 @@ class EvidenceStore:
                 f"{self.meta.get('schema_version')!r} not in supported {sorted(SUPPORTED_SCHEMAS)}"
             )
         self.bin_size: int = int(self.meta["bin_size"])
+        if check_complete and not self.complete and str(self.path) not in _WARNED_INCOMPLETE:
+            _WARNED_INCOMPLETE.add(str(self.path))
+            if "complete" in self.meta:
+                logger.warning("%s: evidence store not marked complete: the call writing "
+                               "it did not finish (or is still running)", path)
+            else:
+                logger.warning("%s: evidence store without a completion flag (schema %s, "
+                               "before 0.8): read as it is", path,
+                               self.meta.get("schema_version"))
+
+    @property
+    def complete(self) -> bool:
+        """True once the call that wrote the store finished (attribute
+        ``complete``, schema 0.8); False when unset, as on every older store."""
+        return self.meta.get("complete") is True
+
+    @property
+    def read_length(self) -> float | None:
+        """Median read length measured by the insert-size fit (schema 0.8),
+        or None (older store, or a call without a CRAM)."""
+        rl = self.meta.get("read_length")
+        return float(rl) if rl is not None else None
 
     @property
     def sample(self) -> str:
@@ -339,15 +481,46 @@ class EvidenceStore:
         sl = self._ranged(baf, "pos", start, end)
         return {name: baf[name][sl] for name in ("pos", "vaf", "dp")}
 
-    def pe(self, contig: str, start: int, end: int) -> dict[str, np.ndarray]:
-        """Discordant pairs whose LEFT anchor falls in [start, end)."""
+    def pe(self, contig: str, start: int, end: int,
+           extra: bool = False) -> dict[str, np.ndarray]:
+        """Discordant pairs whose LEFT anchor falls in [start, end).
+        ``extra``: the optional arrays too (``strand``, schema 0.8), when the
+        store has them."""
         g = self.root[contig]
         try:
             pe = g["pe"]
         except KeyError:
             return {k: np.array([]) for k in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
         sl = self._ranged(pe, "pos1", start, end)
-        return {name: pe[name][sl] for name in ("pos1", "pos2", "mate_tid", "orient", "mapq")}
+        names = ["pos1", "pos2", "mate_tid", "orient", "mapq"]
+        if extra:
+            names += [k for k in PE_OPTIONAL if k in pe]
+        return {name: pe[name][sl] for name in names}
+
+    def _optional_group(self, contig: str, name: str) -> zarr.Group | None:
+        try:
+            return self.root[contig][name]
+        except KeyError:
+            return None
+
+    def oea(self, contig: str, start: int, end: int) -> dict[str, np.ndarray] | None:
+        """One-end-anchored reads at [start, end), or None when the store
+        has none recorded (before schema 0.8, or a re-call from such a store)."""
+        g = self._optional_group(contig, "oea")
+        if g is None:
+            return None
+        sl = self._ranged(g, "pos", start, end)
+        return {name: g[name][sl] for name in ("pos", "strand", "mapq")}
+
+    def sa(self, contig: str, start: int, end: int) -> dict[str, np.ndarray] | None:
+        """Supplementary alignments of clipped reads at [start, end), or
+        None when the store has none recorded (before 0.8, or a scan without
+        extract.aux_evidence)."""
+        g = self._optional_group(contig, "sa")
+        if g is None:
+            return None
+        sl = self._ranged(g, "pos", start, end)
+        return {name: g[name][sl] for name in SA_FIELDS}
 
     def ins(self, contig: str) -> dict[str, np.ndarray] | None:
         """Binned insert-size track (sum, n) for the whole contig, or None."""
@@ -357,15 +530,36 @@ class EvidenceStore:
             return None
         return {"sum": g["sum"][:], "n": g["n"][:]}
 
-    def cig(self, contig: str, start: int, end: int) -> dict[str, np.ndarray]:
-        """Large CIGAR deletions whose start falls in [start, end)."""
+    def cig(self, contig: str, start: int, end: int,
+            extra: bool = False) -> dict[str, np.ndarray]:
+        """Large CIGAR deletions whose start falls in [start, end).
+        ``extra``: ``end`` and ``net`` too (schema 0.8), when the store has them."""
         g = self.root[contig]
         try:
             cig = g["cig"]
         except KeyError:  # schema <= 0.2 store
             return {"pos": np.array([], np.uint32), "svlen": np.array([], np.uint32)}
         sl = self._ranged(cig, "pos", start, end)
-        return {name: cig[name][sl] for name in ("pos", "svlen")}
+        names = ["pos", "svlen"]
+        if extra:
+            names += [k for k in CIG_OPTIONAL if k in cig]
+        return {name: cig[name][sl] for name in names}
+
+    def cig_ins(self, contig: str, start: int, end: int) -> dict[str, np.ndarray] | None:
+        """Large CIGAR insertions at [start, end), or None when the store
+        has none recorded (before schema 0.8)."""
+        g = self._optional_group(contig, "cig_ins")
+        if g is None:
+            return None
+        sl = self._ranged(g, "pos", start, end)
+        return {name: g[name][sl] for name in ("pos", "len")}
+
+    def cig_ins_seqs(self, contig: str, start: int, end: int) -> PackedSeqs | None:
+        """The inserted bases of ``cig_ins(contig, start, end)``, packed."""
+        g = self._optional_group(contig, "cig_ins")
+        if g is None:
+            return None
+        return self._packed_seqs(g, self._ranged(g, "pos", start, end))
 
     def sr(
         self, contig: str, start: int, end: int, with_seq: bool = False

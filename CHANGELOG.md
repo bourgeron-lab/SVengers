@@ -37,6 +37,24 @@ milestone.
   and drove the fit), optionally by Huber IRLS (`[segment] pon_svd_robust`, default
   false); at build time a founder's masked and zero-depth bins enter the SVD at the
   panel median. Tests: `tests/test_pon03.py`.
+- **Evidence store schema 0.8** (M2): the CRAM scan records more of what it sees, and no
+  caller reads it yet: every VCF and table is unchanged (golden test: only the new store
+  arrays and the schema version moved). New, all optional for readers (absent from older
+  stores, which 0.1-0.7 readers still accept): `pe/strand` (both reads' strands: ++ vs
+  -- pairs, inter-contig orientation), `oea/` (one-end-anchored reads, which were
+  dropped), `cig_ins/` (CIGAR insertions ≥ `extract.min_cigar_ins`, 20 bp, with their
+  bases), `cig/end` and `cig/net` (a deletion run's reference end and D minus I; `svlen`
+  keeps its sum-of-D meaning), attributes `read_length` and `complete` (true once `call`
+  finished; `EvidenceStore.complete`, readers warn on a store without it). The mate MAPQ
+  (`pe/mate_mapq`, `MQ` tag) and supplementary alignments of clipped reads (`sa/`, first
+  `SA` alignment) need the CRAM aux tags (+20 % decoding, +10-15 % scan time on a
+  bwa-mem2 + samblaster CRAM): off by default, `extract.aux_evidence = true` turns them
+  on. `call --evidence-store` copies the new arrays when its source has them, and still
+  re-calls from 0.7 stores. `svengers baf` no longer stamps a store with the current
+  schema: it keeps a 0.7+ store's version (older ones move to 0.7 as before). Layout:
+  README, [Evidence store](README.md#1-calling-svengers-call). Tests:
+  `tests/test_scan_evidence.py`. The 0.8 layout also includes `<contig>/depth_gc`
+  (PoN 0.3 below), written by `call --pon`.
 - **Reproducible environment**: `containers/environment.linux-64.lock`, an explicit lock
   (140 packages with URLs and md5) generated from `environment.yml` by `containers/lock.sh`.
   The Docker and Apptainer images and CI's conda job install from it; svengers is added with
