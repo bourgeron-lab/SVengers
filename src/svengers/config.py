@@ -68,6 +68,10 @@ class SegmentConfig:
     # spread (their own sampling noise, already in sigma0) enters the likelihood;
     # False adds the whole spread (more damping of coverage waves)
     pon_spread_excess: bool = True
+    # mask mode with an SVD panel (`pon build --denoise-k`): fit the sample's
+    # coefficients by Huber IRLS instead of plain least squares (both on the
+    # sample's unmasked, non-zero bins, centred on the panel mean)
+    pon_svd_robust: bool = False
     bridge_max_gap_bins: int = 3     # 0 disables bridging
     bridge_max_gap_frac: float = 0.05
     bridge_max_ratio_diff: float = 0.15

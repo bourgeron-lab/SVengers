@@ -328,6 +328,10 @@ def run_call(
     wave_score_pon = None
     extra_sd: dict[str, np.ndarray | None] = {}
     refminor: dict[str, np.ndarray | None] = {}
+    # the GC-corrected depth before the PoN (store array depth_gc): depth_corr is
+    # overwritten with the normalised depth below, and a panel built from it would
+    # divide by a panel twice
+    corr_gc: dict[str, np.ndarray] = {}
 
     # ---- panel-of-normals normalization (divides out residual systematic bias
     #      and masks population-variable bins)
@@ -354,8 +358,10 @@ def run_call(
                 )
             else:
                 ratio[name], mask[name] = pon.normalize(
-                    name, ratio[name], mask[name], sex=sex, level=level
+                    name, ratio[name], mask[name], sex=sex, level=level,
+                    robust=config.segment.pon_svd_robust,
                 )
+            corr_gc[name] = corr[name]
             corr[name] = (ratio[name] * mean_depth).astype(np.float32)
             n_new_masked += int(mask[name].sum()) - before
         logger.info("PoN: applied (chrX %s), %d additional bins masked",
@@ -388,6 +394,8 @@ def run_call(
     )
     for name in call_names:
         writer.write_depth(name, raw[name], corr[name], mask[name])
+        if name in corr_gc:
+            writer.write_depth_gc(name, corr_gc[name])
         if extra_sd.get(name) is not None:
             writer.write_pon_sd(name, extra_sd[name])
         if refminor.get(name) is not None:

@@ -7,6 +7,9 @@ filtering and cohort re-genotyping NEVER re-read the CRAM:
                                   insert_mu, insert_sigma, mean_depth, ...
     <contig>/depth_raw     float32[n_bins]   raw binned depth
     <contig>/depth_corr    float32[n_bins]   GC-corrected depth (same units)
+    <contig>/depth_gc      float32[n_bins]   GC-corrected depth before the PoN (only
+                                             when a PoN was applied: depth_corr is then
+                                             PoN-normalised)
     <contig>/mask          bool[n_bins]      bins excluded from depth modeling
     <contig>/baf/{pos,vaf,dp}                B-allele fraction at het-callable sites
     <contig>/pe/{pos1,pos2,mate_tid,orient,mapq}   discordant pairs, sorted by pos1
@@ -167,6 +170,12 @@ class EvidenceStoreWriter:
         _create_array(g, "depth_corr", corrected.astype(np.float32), _DEPTH_CHUNK)
         _create_array(g, "mask", mask.astype(bool), _DEPTH_CHUNK)
 
+    def write_depth_gc(self, contig: str, gc_corrected: np.ndarray) -> None:
+        """<contig>/depth_gc: the GC-corrected depth before the panel of normals
+        (written by a call with a PoN, whose depth_corr is PoN-normalised)."""
+        _create_array(self._contig(contig), "depth_gc", gc_corrected.astype(np.float32),
+                      _DEPTH_CHUNK)
+
     def write_pon_sd(self, contig: str, sd: np.ndarray) -> None:
         _create_array(self._contig(contig), "pon_sd", sd.astype(np.float32), _DEPTH_CHUNK)
 
@@ -273,6 +282,20 @@ class EvidenceStore:
         else:
             sl = slice(start // self.bin_size, -(-(end) // self.bin_size))
         return g["depth_raw"][sl], g["depth_corr"][sl], g["mask"][sl]
+
+    def depth_gc(
+        self, contig: str, start: int | None = None, end: int | None = None
+    ) -> np.ndarray | None:
+        """GC-corrected depth before the PoN for bins overlapping [start, end), or
+        None when the store has no depth_gc (a call without a PoN, whose depth_corr
+        is that depth, or a store written before the array existed)."""
+        try:
+            arr = self.root[contig]["depth_gc"]
+        except KeyError:
+            return None
+        if start is None:
+            return arr[:]
+        return arr[start // self.bin_size : -(-(end) // self.bin_size)]
 
     def _ranged(self, group: zarr.Group, pos_name: str, start: int, end: int) -> slice:
         pos = group[pos_name][:]
