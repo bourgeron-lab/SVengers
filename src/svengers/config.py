@@ -204,31 +204,37 @@ class GenotypeConfig:
     # too few to fit it (A0 recalibrates the carrier side only).
     junction_overdispersion_ref: float = 0.75
     # Reference-allele channel (store schema 0.8, design A1, 2.3): where the
-    # store has ref/span and ref/gap and a breakpoint can be placed, the junction
-    # term is a beta-binomial on alt / (alt + ref), per channel (reads: SR + CG
-    # against ref/span; pairs: PE against ref/gap, for events of at least
-    # ref_pair_min_sigma insert sigmas and ref_pair_min_bp), instead of the
-    # negative binomial above (which stays the fallback). The alt fraction of a
+    # store has ref/span and ref/gap and a breakpoint can be placed, a
+    # beta-binomial on alt / (alt + ref), per channel (reads: SR + CG against
+    # ref/span; pairs: PE against ref/gap, for events of at least
+    # ref_pair_min_sigma insert sigmas and ref_pair_min_bp), tells 0/1 from 1/1;
+    # the negative binomial above still decides carrier against non-carrier
+    # (see below). The alt fraction of a
     # carrier with d of p copies is d rho / (d rho + p - d) for a deletion
     # (1 - eps2 when d = p) and d rho / (d rho + p) for a tandem duplication (its
     # reference junctions stay); ref_eps0_* at 0/0. rho (alt per ref efficiency),
     # kappa (concentration) and eps2 by size class of ref_size_edges.
+    # Not where the event slides more than ref_max_slide bp along a tandem
+    # repeat (svengers.genotype.refcounts): a read of the alt allele covering a
+    # breakpoint without spanning the repeat matches the reference there. That
+    # needs reference.fasta; without it the channel is off.
     # Fitted on HG002 (decision D-A7): reads and pairs counted from the
     # production-path store at the 10,732 autosomal GIAB v5.0q deletions of the
     # benchmark regions and 264 null sites, breakpoints refined to the genome's
-    # pileup (61 % both, 20 % one), maximum likelihood per class (2026-12-02).
-    # Below 300 bp a 1/1 carrier keeps 35-47 % "reference" reads at its
-    # breakpoints (deletions in tandem repeats), hence the large eps2 there and
-    # the low kappa everywhere. On the junction term alone (flat prior), carrier
-    # genotype accuracy: reads 0.48 / 0.53 / 0.81 / 0.80 / 0.75 against 0.45 /
-    # 0.47 / 0.64 / 0.71 / 0.55 for the negative binomial; pairs 0.88 (1-5 kb),
-    # 0.79 (>= 5 kb), useless below 1 kb (a short deletion's alt pairs look
-    # concordant), hence ref_pair_min_bp.
+    # pileup (61 % both, 20 % one), maximum likelihood per class, reads on the
+    # sites sliding <= 20 bp (2026-12-02). 0/1 against 1/1 on the reads channel
+    # alone: 0.72 / 0.81 / 0.92 / 0.95 / 0.94 per size class there, 0.48-0.57 on
+    # the sites sliding further (hence the cut). A 1/1 carrier still keeps 29 %
+    # (< 150 bp) and 18 % (150-300 bp) "reference" reads at its breakpoints, and
+    # kappa stays low (1.8-5): real reads are far noisier than the simulation's
+    # (kappa 40). Pairs: 0.88 (1-5 kb), 0.79 (>= 5 kb), useless below 1 kb (a
+    # short deletion's alt pairs look concordant), hence ref_pair_min_bp.
     ref_channel: bool = True
     ref_size_edges: tuple[int, ...] = (150, 300, 1000, 5000)
-    ref_rho_reads: tuple[float, ...] = (0.60, 0.54, 0.62, 0.43, 0.42)
-    ref_kappa_reads: tuple[float, ...] = (1.7, 1.9, 2.3, 2.7, 1.4)
-    ref_eps2_reads: tuple[float, ...] = (0.467, 0.354, 0.096, 0.095, 0.115)
+    ref_max_slide: int = 20
+    ref_rho_reads: tuple[float, ...] = (0.76, 0.66, 0.69, 0.51, 0.59)
+    ref_kappa_reads: tuple[float, ...] = (1.8, 2.5, 3.6, 5.0, 3.4)
+    ref_eps2_reads: tuple[float, ...] = (0.291, 0.177, 0.053, 0.048, 0.047)
     ref_rho_pairs: tuple[float, ...] = (0.77, 0.77, 0.77, 0.77, 0.58)
     ref_kappa_pairs: tuple[float, ...] = (4.7, 4.7, 4.7, 4.7, 1.8)
     ref_eps2_pairs: tuple[float, ...] = (0.019, 0.019, 0.019, 0.019, 0.042)

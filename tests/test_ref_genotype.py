@@ -106,3 +106,33 @@ def test_supported_carrier_is_not_ref_under_the_real_priors():
                   sr_support=0, precise=True, ref_reads=40.0, ref_pairs=0.0)
     Genotyper(GenotypeConfig()).genotype(ref, _data())
     assert ref.gt == (0, 0)
+
+
+def test_slide_along_a_tandem_repeat(tmp_path):
+    """A deletion of one copy of a tandem repeat can slide along it: no reference
+    channel there (the alt reads match the reference at a point breakpoint)."""
+    import pysam
+
+    from svengers.genotype.refcounts import Slider, annotate
+
+    unit = "ACGTTGCA"
+    seq = "G" * 100 + unit * 6 + "T" * 100 + "ACGATCGGATCCATGACT" * 10 + "C" * 100
+    fa = tmp_path / "r.fa"
+    fa.write_text(">chr1\n" + seq + "\n")
+    pysam.faidx(str(fa))
+    sl = Slider(str(fa))
+    assert sl.slide("chr1", 100, 108, 50) == 40         # one copy of 6: slides over the other 5
+    s2 = 100 + 48 + 100
+    assert sl.slide("chr1", s2 + 3, s2 + 13, 50) <= 2    # no repeat: (almost) no slide
+    span = RefTrack(np.full(100, 20, np.uint8), stride=25)
+    c = CNVCall(contig="chr1", start=100, end=108, svtype="DEL", source="JUNCTION", precise=True)
+    annotate(c, span, None, None, sl, 20)
+    assert math.isnan(c.ref_reads)
+    c2 = CNVCall(contig="chr1", start=s2 + 3, end=s2 + 63, svtype="DEL", source="JUNCTION",
+                 precise=True)
+    annotate(c2, span, None, None, sl, 20)
+    assert c2.ref_reads == 40.0
+    c3 = CNVCall(contig="chr1", start=s2 + 3, end=s2 + 63, svtype="DEL", source="JUNCTION",
+                 precise=True)
+    annotate(c3, span, None, None, None, 20)            # no FASTA: no reference channel
+    assert math.isnan(c3.ref_reads)

@@ -21,7 +21,7 @@ import pysam
 from ..config import Config
 from ..extract.store import PE_DEL, PE_DUP, SR_LEFT_CLIP, SR_RIGHT_CLIP, EvidenceStore
 from ..genotype.likelihood import ContigData, Genotyper
-from ..genotype.refcounts import annotate, store_tracks
+from ..genotype.refcounts import Slider, annotate, store_tracks
 from ..segment.hmm import fit_sigma0
 from ..variants import SOURCE_BOTH, SOURCE_DEPTH, CNVCall
 from ..vcfout import span, spec_coords
@@ -61,6 +61,11 @@ class StoreGenotyper:
         self._has_junctions: dict[str, bool] = {}
         self._junc: dict[str, dict] = {}
         self._ref: dict[str, tuple] = {}
+        fasta = config.reference.fasta
+        self._slider = Slider(fasta) if (config.genotype.ref_channel and fasta) else None
+        if config.genotype.ref_channel and not fasta:
+            logger.warning("no reference.fasta configured: the reference-allele channel is off "
+                           "(it needs the repeat context of each site)")
         # one contig at a time: the depth track, BAF and junction arrays of
         # the previous contig are dropped when the next one is asked for
         # (sites VCFs are contig-sorted; a whole genome's arrays were kept)
@@ -174,7 +179,7 @@ class StoreGenotyper:
             return
         junc = (self._junction_arrays(contig) if self._has_junctions.get(contig, False)
                 else None)
-        annotate(call, span, gap, junc)
+        annotate(call, span, gap, junc, self._slider, self.config.genotype.ref_max_slide)
 
     def nonref(
         self, contig: str, start: int, end: int, svtype: str, source: str,

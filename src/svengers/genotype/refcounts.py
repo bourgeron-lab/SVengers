@@ -17,6 +17,15 @@ expected side within ``window`` bp, or of the matching CIGAR deletions, when
 at least ``min_reads`` agree (decision D-A6). Without a pileup the site
 coordinate is used if the site is precise; otherwise there is no reference
 channel for this genome at this site.
+
+Nor where the event is ambiguous along a tandem repeat: when the deleted (or
+duplicated) sequence repeats next to itself, the event can slide along the
+repeat with the same alt haplotype, and a read of the alt allele that covers a
+breakpoint without spanning the whole repeat matches the reference there, so a
+point-sampled track counts it as reference. On HG002 (GIAB v5.0q), 39 % of the
+deletions under 300 bp slide more than 20 bp; on those the reference channel
+told 0/1 from 1/1 no better than chance (0.48-0.57), against 0.72-0.95 on the
+others. `Slider.slide` measures the shift on the reference FASTA.
 """
 
 from __future__ import annotations
@@ -29,6 +38,32 @@ from ..extract.store import SR_LEFT_CLIP, SR_RIGHT_CLIP
 
 REFINE_WINDOW = 100   # bp searched around a breakpoint for this genome's own pileup
 REFINE_MIN_READS = 2  # clips (or CIGAR deletions) that must agree
+
+
+class Slider:
+    """How far an event can slide along the reference with the same alt
+    haplotype (left plus right shift, bp), read from the FASTA."""
+
+    def __init__(self, fasta: str):
+        import pysam
+
+        self._fa = pysam.FastaFile(str(fasta))
+
+    def slide(self, contig: str, start: int, end: int, cap: int) -> int:
+        """Left + right shift of [start, end), searched up to `cap` bp each way."""
+        lo = max(start - cap, 0)
+        try:
+            seq = self._fa.fetch(contig, lo, end + cap).upper()
+        except (KeyError, ValueError):
+            return 0
+        a, b = start - lo, end - lo
+        left = 0
+        while left < cap and a - left - 1 >= 0 and seq[a - left - 1] == seq[b - left - 1]:
+            left += 1
+        right = 0
+        while right < cap and b + right < len(seq) and seq[a + right] == seq[b + right]:
+            right += 1
+        return left + right
 
 
 @dataclass
@@ -153,9 +188,14 @@ def junction_arrays(sr: dict, cig: dict) -> dict:
     }
 
 
-def annotate(call, span: RefTrack | None, gap: RefTrack | None, junc: dict | None) -> None:
-    """Set call.ref_reads / ref_pairs (left NaN when there is no reference channel)."""
-    if call.svtype not in ("DEL", "DUP"):
+def annotate(call, span: RefTrack | None, gap: RefTrack | None, junc: dict | None,
+             slider: Slider | None, max_slide: int) -> None:
+    """Set call.ref_reads / ref_pairs (left NaN when there is no reference channel:
+    no tracks, no placeable breakpoint, no FASTA to check the repeat context, or
+    an event that slides more than `max_slide` bp along a tandem repeat)."""
+    if call.svtype not in ("DEL", "DUP") or slider is None:
+        return
+    if slider.slide(call.contig, call.start, call.end, max_slide + 1) > max_slide:
         return
     rc = ref_counts(span, gap, call.start, call.end, call.svtype, call.precise, junc)
     if rc is not None:
