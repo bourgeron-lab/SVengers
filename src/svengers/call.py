@@ -122,6 +122,19 @@ def _hidden_splits(name: str) -> list:
     return recover_junctions(ev.sr, ev.sr_seq, ref_arr, bp)
 
 
+def ref_track_attrs(extract) -> dict:
+    """The store attributes that define the reference-allele tracks (ref/) a CRAM scan
+    with this ExtractConfig writes."""
+    return {
+        "ref_span_stride": extract.ref_span_stride,
+        "ref_span_anchor": extract.ref_span_anchor,
+        "ref_span_min_mapq": extract.min_mapq_evidence,
+        "ref_gap_stride": extract.ref_gap_stride,
+        "ref_gap_z": extract.ref_gap_z,
+        "ref_gap_mate_rule": extract.ref_gap_mate_rule,
+    }
+
+
 def _junction_source(path: str, lengths: dict[str, int]) -> tuple[EvidenceStore, InsertModel]:
     """An evidence store holding junction evidence (a CRAM run's), and its insert model."""
     src = EvidenceStore(path)
@@ -275,6 +288,18 @@ def run_call(
         else:
             raw[name] = scan_results[name].depth
         mask[name] = build_bin_mask(n_bins, bin_size, name, tracks.nfrac(name), exclude)
+    # ---- all-MAPQ depth (schema 0.8): the scan's read starts at every MAPQ, in the
+    # depth's bins on the CRAM path, in fast_bin_size bins on the fast path (fallback)
+    depth_allmq: dict[str, np.ndarray] = {}
+    depth_allmq_meta: dict = {}
+    if scan_results is not None and all(
+        scan_results[n].depth_allmq is not None for n in call_names
+    ):
+        depth_allmq = {n: scan_results[n].depth_allmq for n in call_names}
+        depth_allmq_meta = {"depth_allmq_source": "scan-fallback" if depth_bedgraph else "cram",
+                            "depth_allmq_min_mapq": 0}
+    # ---- reference-allele tracks (schema 0.8): written by the scan workers
+    ref_meta = ref_track_attrs(config.extract) if depth_allmq_meta else {}
 
     autosomes = [n for n in call_names if by_name[n].kind == "autosome"]
     if not autosomes:  # single-contig smoke runs on chrX etc.
@@ -403,9 +428,13 @@ def run_call(
         baf_source=("vaf-bedgraph" if vaf_bedgraph else
                     f"vcf:{Path(snv_vcf).name} PASS DP>={config.extract.baf_min_dp}"
                     if snv_vcf else None),
+        **ref_meta,
+        **depth_allmq_meta,
     )
     for name in call_names:
         writer.write_depth(name, raw[name], corr[name], mask[name])
+        if name in depth_allmq:
+            writer.write_depth_allmq(name, depth_allmq[name])
         if name in corr_gc:
             writer.write_depth_gc(name, corr_gc[name])
         if extra_sd.get(name) is not None:

@@ -18,6 +18,8 @@ import pytest
 from ref_tracks_bruteforce import parse_cigar_string, ref_tracks
 
 from svengers.config import ExtractConfig
+from svengers.extract import scan
+from svengers.extract.scan import scan_contig
 from svengers.extract.store import InsertModel
 
 P, PROPER, UNMAPPED, MATE_UNMAPPED = 0x1, 0x2, 0x4, 0x8
@@ -490,3 +492,105 @@ def test_bruteforce_on_simulated_reads(sim_bruteforce):
     tight = bf["bam", "tight", False, "chr1"]
     assert len(tight["depth_allmq"]) == -(-SIM_CONTIGS["chr1"] // 333)
     assert len(tight["span"]) == -(-SIM_CONTIGS["chr1"] // 7)
+
+
+# ---------------------------------------------------------------------------------------
+# the scan against the brute force
+
+ENGINES = ["python"]
+
+
+def _scan_tracks(path, fasta, contig, length, insert, config, count_depth, engine):
+    ev = scan_contig(path, fasta, contig, length, insert, config, count_depth, engine=engine)
+    return {"span": ev.ref["span"], "gap": ev.ref["gap"], "depth_allmq": ev.depth_allmq}
+
+
+def assert_tracks_equal(got: dict, want: dict, where) -> None:
+    for key in ("span", "gap", "depth_allmq"):
+        assert got[key].dtype == want[key].dtype, (where, key)
+        assert got[key].shape == want[key].shape, (where, key)
+        assert np.array_equal(got[key], want[key]), (where, key)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("rule", ["span", "mc"])
+@pytest.mark.parametrize("count_depth", [True, False], ids=["cram_path", "fast_path"])
+@pytest.mark.parametrize("kind", ["bam", "cram"])
+def test_scan_by_hand(hand_files, kind, count_depth, rule, engine):
+    paths, fasta = hand_files
+    config = ExtractConfig(aux_evidence=rule == "mc", ref_gap_mate_rule=rule)
+    for contig, length in HAND_CONTIGS.items():
+        got = _scan_tracks(paths[kind], fasta, contig, length, HAND_INSERT, config,
+                           count_depth, engine)
+        want = ref_tracks(paths[kind], fasta, contig, length, HAND_INSERT, config, count_depth)
+        assert_tracks_equal(got, want, contig)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("config", sorted(SIM_CONFIGS))
+@pytest.mark.parametrize("count_depth", [True, False], ids=["cram_path", "fast_path"])
+@pytest.mark.parametrize("kind", ["bam", "cram"])
+def test_scan_equals_bruteforce(sim_files, sim_bruteforce, kind, count_depth, config, engine):
+    paths, fasta = sim_files
+    for contig, length in SIM_CONTIGS.items():
+        got = _scan_tracks(paths[kind], fasta, contig, length, SIM_INSERT, sim_config(config),
+                           count_depth, engine)
+        assert_tracks_equal(got, sim_bruteforce[kind, config, count_depth, contig],
+                            (kind, config, contig))
+
+
+def test_python_flushes(sim_files, sim_bruteforce, monkeypatch):
+    """The Python loop bins by batches: flushing every few records changes nothing."""
+    paths, fasta = sim_files
+    monkeypatch.setattr(scan, "_DEPTH_FLUSH", 3)
+    for contig, length in SIM_CONTIGS.items():
+        got = _scan_tracks(paths["bam"], fasta, contig, length, SIM_INSERT,
+                           sim_config("mc"), True, "python")
+        assert_tracks_equal(got, sim_bruteforce["bam", "mc", True, contig], contig)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_no_allmq_without_count_allmq(sim_files, engine):
+    paths, fasta = sim_files
+    ev = scan_contig(paths["bam"], fasta, "chr3", SIM_CONTIGS["chr3"], SIM_INSERT,
+                     ExtractConfig(), False, engine=engine, count_allmq=False)
+    assert ev.depth_allmq is None and ev.ref["span"].shape == (6_000 // 25,)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("150M", 0), ("15S135M", 1), ("14S136M", 0), ("135M15S", 1), ("5H15S130M", 0),
+    ("50M29D100M", 0), ("50M30D100M", 1), ("50M30D", 0), ("30D50M", 0),
+    ("40M10D10M25D100M", 1), ("40M10D31M25D100M", 0), ("60M20I70M", 1), ("60M19I71M", 0),
+    ("60M20I", 0), ("50M100N100M", 0), ("10M15D2I3M15D100M", 1),
+    ("*", -1), ("", -1), ("10M5", -1), ("1234567890M", -1), ("10B", -1), ("M", -1),
+])
+def test_mate_cigar_feature(text, expected):
+    """The MC rule with the default thresholds (clip 15, deletion run 30 merged within
+    30 bp, insertion 20), the same answer as the brute force's."""
+    from ref_tracks_bruteforce import cigar_has_feature
+
+    from svengers.extract.scan import _cigar_string_feature
+
+    assert _cigar_string_feature(text, 15, 30, 30, 20) == expected
+    cigar = parse_cigar_string(text)
+    assert (-1 if cigar is None else int(cigar_has_feature(cigar, ExtractConfig()))) == expected
+
+
+def test_tracks_written_to_the_store(sim_files, sim_bruteforce, tmp_path):
+    """A scan worker writes ref/ with its contig's evidence; depth_allmq goes back to
+    the parent with the depth."""
+    import zarr
+
+    from svengers.extract.scan import _scan_worker
+    from svengers.extract.store import EvidenceStoreWriter
+
+    paths, fasta = sim_files
+    store = tmp_path / "s.zarr"
+    EvidenceStoreWriter(store, "S", "ref", 100)
+    ev = _scan_worker((paths["cram"], fasta, "chr1", SIM_CONTIGS["chr1"], SIM_INSERT,
+                       ExtractConfig(scan_engine="python"), True, True, str(store)))
+    want = sim_bruteforce["cram", "default", True, "chr1"]
+    assert ev.ref is None and np.array_equal(ev.depth_allmq, want["depth_allmq"])
+    g = zarr.open_group(str(store), mode="r")["chr1"]["ref"]
+    for key in ("span", "gap"):
+        assert g[key].dtype == np.uint8 and np.array_equal(g[key][:], want[key])

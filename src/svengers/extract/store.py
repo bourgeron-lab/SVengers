@@ -33,6 +33,23 @@ on a re-call from one; the aux ones also without extract.aux_evidence):
     <contig>/sa/{pos uint32, side uint8, sa_tid int32, sa_pos uint32,
                  sa_strand uint8, sa_mapq uint8}                            (aux)
                                    first SA alignment of clipped primary reads
+    <contig>/ref/span      uint8[ceil(L / ref_span_stride)]   reads spanning grid
+                           point g = ref_span_stride * j by ref_span_anchor bp on
+                           each side (MAPQ >= ref_span_min_mapq, no recorded clip,
+                           CIGAR deletion or insertion), saturating at 255
+    <contig>/ref/gap       uint8[ceil(L / ref_gap_stride)]    concordant FR pairs
+                           (|TLEN - mu| <= ref_gap_z sigma, no junction feature on
+                           either mate, ref_gap_mate_rule) whose unsequenced gap
+                           covers g, saturating at 255
+    <contig>/depth_allmq   float32[n_bins]   depth at every MAPQ, the store's bins:
+                           read starts counted by the scan (depth_allmq_source
+                           "cram" or "scan-fallback"), or the median coverage of a
+                           mosdepth -Q 0 bedgraph ("bedgraph:<file name>")
+
+Readers find the reference tracks from the root attrs (ref_span_stride, ...;
+ref_* written with the arrays), the all-MAPQ depth from depth_allmq_source;
+the arrays definitions are in svengers.extract.scan._scan_records_py and the
+README (store layout).
 
 Every table is sorted by its first position (stable: scan order on ties).
 
@@ -69,7 +86,8 @@ SCHEMA_VERSION = "0.8"
 # 0.8: more scan evidence, all optional for readers: pe/strand, oea/,
 # cig_ins/, cig/end and cig/net; pe/mate_mapq and sa/ with
 # extract.aux_evidence; attrs read_length and complete (true once the call
-# finished)
+# finished); ref/span and ref/gap (reference-allele tracks) and depth_allmq
+# (all-MAPQ depth), with their attrs ref_* and depth_allmq_*
 SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"}
 
 PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3
@@ -84,6 +102,7 @@ SR_LEFT_CLIP, SR_RIGHT_CLIP = 0, 1
 
 _DEPTH_CHUNK = 262_144   # bins per chunk (~26 Mb of genome at 100 bp bins)
 _EVENT_CHUNK = 1_048_576
+_REF_CHUNK = 1_048_576   # grid points per chunk of ref/ (~26 Mb at the 25 bp grid)
 
 
 def _create_array(group: zarr.Group, name: str, data: np.ndarray, chunk: int) -> None:
@@ -294,6 +313,19 @@ class EvidenceStoreWriter:
         _create_array(g, "pos", pos[order].astype(np.uint32), _EVENT_CHUNK)
         _create_array(g, "strand", strand[order].astype(np.uint8), _EVENT_CHUNK)
         _create_array(g, "mapq", mapq[order].astype(np.uint8), _EVENT_CHUNK)
+
+    def write_ref(self, contig: str, span: np.ndarray, gap: np.ndarray) -> None:
+        """<contig>/ref/{span,gap} (schema 0.8): the reference-allele tracks, uint8 on
+        their grids (root attrs ref_span_stride, ref_gap_stride, ...)."""
+        g = self._contig(contig).create_group("ref")
+        _create_array(g, "span", span.astype(np.uint8), _REF_CHUNK)
+        _create_array(g, "gap", gap.astype(np.uint8), _REF_CHUNK)
+
+    def write_depth_allmq(self, contig: str, values: np.ndarray) -> None:
+        """<contig>/depth_allmq (schema 0.8): depth at every MAPQ, in the store's bins
+        (root attrs depth_allmq_source, depth_allmq_min_mapq)."""
+        _create_array(self._contig(contig), "depth_allmq", values.astype(np.float32),
+                      _DEPTH_CHUNK)
 
     def write_ins(self, contig: str, sum: np.ndarray, n: np.ndarray) -> None:  # noqa: A002
         g = self._contig(contig).create_group("ins")
