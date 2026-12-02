@@ -1,6 +1,6 @@
 # Design: reference-allele reads and mappability-aware depth in the evidence store
 
-Status: proposal for decision, no code. Written 2026-12-02 against `dev/3.0` at `640b3d5`
+Status: decisions settled 2026-12-02 (section 5), no code. Written 2026-12-02 against `dev/3.0` at `640b3d5`
 (store schema 0.7 in `src/svengers/extract/store.py`; the schema-0.8 work of
 `m2/store-0.8` and the PoN 0.3 work of `m2/pon-0.3` are in progress in parallel).
 
@@ -28,7 +28,7 @@ Every number below carries its provenance:
 
 | | Recommendation | Size per 30x genome |
 |---|---|---|
-| A | **Reference-span tracks written by the CRAM scan** (design A1 below): per contig, a uint8 count of reads whose aligned block spans `[p-20, p+20]` sampled every 32 bp, leaving out the reads whose clip or CIGAR deletion the store already records; and a uint8 count of concordant pairs whose unsequenced gap contains `p`, every 100 bp. The cohort genotyper interpolates them at the site's breakpoints (moved to this genome's own clip/CIGAR pileup when there is one) and replaces the negative-binomial junction term by a beta-binomial on alt / (alt + ref), per channel (reads, pairs). | ~50 MB + ~15 MB [measured, synthetic] |
+| A | **Reference-span tracks written by the CRAM scan** (design A1 below): per contig, a uint8 count of reads whose aligned block spans `[p-20, p+20]` sampled every 25 bp, leaving out the reads whose clip or CIGAR deletion the store already records; and a uint8 count of concordant pairs whose unsequenced gap contains `p`, every 100 bp. The cohort genotyper interpolates them at the site's breakpoints (moved to this genome's own clip/CIGAR pileup when there is one) and replaces the negative-binomial junction term by a beta-binomial on alt / (alt + ref), per channel (reads, pairs). | ~63 MB + ~15 MB [measured, synthetic] |
 | B | **`<contig>/depth_allmq`**: depth at every MAPQ on both paths (CRAM path: the scan counts it; fast path: a second mosdepth bedgraph `-Q 0` from ghfc-ngs, with the scan count as fallback). **Mappability per bin as a reference resource** (not in the store), computed with GenMap (k = 100, E = 2) on the exact SVengers FASTA. Calling use (paralog-aggregate CN, flagged) is later method work. | fast path ~4 MB, CRAM path ~22-25 MB [measured, synthetic]; mappability 0 per genome |
 
 Both need a re-scan of every CRAM, which schema 0.8 already requires: they should
@@ -119,7 +119,7 @@ non-N sequence, written as zarr v3 arrays with the store's default codec
 #### A1. Reference-span tracks (per-position spanning coverage, sampled)
 
 - **Stored** per contig, written by the scan worker with the rest of the contig:
-  - `ref/span` uint8 `[ceil(L / 32)]`: at grid position `g = 32 j` (0-based), the
+  - `ref/span` uint8 `[ceil(L / 25)]`: at grid position `g = 25 j` (0-based), the
     number of reads whose aligned block covers `[g - 20, g + 20]`. Reads counted:
     primary, not duplicate/secondary/QC-fail/supplementary, MAPQ >= 10 (the
     evidence threshold, so alt and ref share it), **and without a recorded junction
@@ -141,8 +141,8 @@ non-N sequence, written as zarr v3 arrays with the store's default codec
   | array | stride | MB / genome |
   |---|---|---|
   | `ref/span` | 16 | 96 |
-  | `ref/span` | 25 | 63 |
-  | `ref/span` | **32** | **50** |
+  | `ref/span` | **25** | **63** |
+  | `ref/span` | 32 | 50 |
   | `ref/span` | 50 | 34 |
   | `ref/gap` | 50 | 31 |
   | `ref/gap` | **100** | **15** |
@@ -166,8 +166,8 @@ non-N sequence, written as zarr v3 arrays with the store's default codec
   | exact counting, ideal | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
   | exact counting, hard | 0.990 | 0.990 | 0.983 | 1.000 | 0.997 |
   | stride 32, all reads, hard | 0.877 | 0.877 | 0.895 | 0.993 | 0.997 |
-  | **stride 32, without featured reads, hard** | **0.973** | **0.980** | **0.963** | **1.000** | **0.997** |
-  | stride 25, without featured reads, hard | 0.980 | 0.990 | 0.983 | 1.000 | 0.997 |
+  | stride 32, without featured reads, hard | 0.973 | 0.980 | 0.963 | 1.000 | 0.997 |
+  | **stride 25, without featured reads, hard** | **0.980** | **0.990** | **0.983** | **1.000** | **0.997** |
   | stride 50, without featured reads, hard | 0.959 | 0.940 | 0.932 | 0.993 | 0.997 |
   | stride 100, without featured reads, hard | 0.812 | 0.807 | 0.838 | 0.961 | 0.964 |
 
@@ -193,10 +193,10 @@ non-N sequence, written as zarr v3 arrays with the store's default codec
   The reads with a recorded feature are known in the same loop iteration, at no
   extra cost. Python overhead ~5-10 % of the scan (to be measured with the
   `extract/scan.py` profile of the roadmap); negligible in a compiled scan. Memory:
-  an int32 grid difference array per contig, 31 MB for chr1 at stride 32 and 10 MB
+  an int32 grid difference array per contig, 40 MB for chr1 at stride 25 and 10 MB
   at stride 100 [computed].
 - **Cost in the cohort genotyper**: per site x genome, four interpolations,
-  O(1). The arrays load once per contig with the depth: 7.8 MB + 2.5 MB for chr1
+  O(1). The arrays load once per contig with the depth: 10.0 MB + 2.5 MB for chr1
   [computed].
 - **Verdict**: recommended. Fixed definition (anchor, MAPQ, stride chosen at scan
   time), small, O(1), exact enough at stride 25-32.
@@ -466,7 +466,8 @@ Changes in SVengers: manifest column `depth_bedgraph_q0` discovered as
 - **`--evidence-store` re-call**: `contig_evidence` / `write_contig_evidence` must
   copy `ref/` and `depth_allmq` with the junction evidence.
 - **PoN 0.3** (`depth_gc`, SVD fit): an all-MAPQ panel is a second set of panel
-  statistics; decide whether PoN 0.3 carries it now or a later panel version.
+  statistics. Decided (D-B4): its own statistics in the next panel version; PoN 0.3
+  (merged) does not carry it.
 
 ### 4.2 With a compiled scan (Cython or Rust)
 
@@ -488,57 +489,90 @@ Changes in SVengers: manifest column `depth_bedgraph_q0` discovered as
 
 ---
 
-## 5. Open decisions for the developers
+## 5. Decisions
+
+Open on 2026-12-02, settled the same day in the review of PR #11: the developers
+chose D-A1 (a), D-A9 uint8 and D-B4 (a), kept 100 bp for D-A2, and took the
+recommended default (in bold) for every other decision. Each item ends with its
+**Decision**.
 
 Problem A
 
 - **D-A1. Stride of `ref/span`?** (a) 25 bp, ~63 MB, near-exact; (b) **32 bp,
   ~50 MB**, 0.96-1.00 accuracy in the hard simulation; (c) 50 bp, ~34 MB, 0.93-0.96
   under 1 kb. Measure on two real genomes before fixing it.
+  **Decision: (a) 25 bp.** The 13 MB per genome over 32 bp buys the best sampled
+  accuracy (0.98-0.99 below 1 kb in the hard simulation). Step 2 of section 6 still
+  measures the size on real genomes.
 - **D-A2. Stride of `ref/gap`, or no pair track at all?** (a) **100 bp, ~15 MB**;
   (b) 50 bp, ~31 MB; (c) none: reads only (pairs only inform events >= ~400 bp,
   where depth already helps).
+  **Decision: (a) 100 bp.** Nothing measures 50 bp as better. The simulation
+  measured the stride of the read track only. The pair channel serves events of
+  400 bp and more, where the read track at 25 bp and depth already give 0.99-1.00.
+  In a carrier, the gap count of the alt haplotype vanishes for about a read length
+  (~150 bp) on each side of a breakpoint, so grid points at most 100 bp away mostly
+  stay in that flat stretch. The exception is the concordant pairs whose mate is
+  clipped at the junction: `ref/gap` does not leave them out, and they are counted
+  up to ~20 bp from the breakpoint at any stride. 50 bp would double the array (+16 MB per genome, ~43 GB over
+  2,670 genomes). To revisit if step 2 or the calibration (step 9) shows the pair
+  channel limited by sampling.
 - **D-A3. Anchor k?** 15 / **20** / 25 bp (larger is safer against microhomology and
   aligner extension, smaller keeps more reads).
+  **Decision: 20 bp.**
 - **D-A4. MAPQ of the reference reads?** (a) **10, as the alt evidence**; (b) 20; (c)
   1. Alt and ref must share it, or the ratio is biased in low-MAPQ regions.
+  **Decision: (a) 10.**
 - **D-A5. Schema version?** (a) **fold into 0.8** (one re-scan, one migration);
   (b) 0.9 after 0.8, reusing the same re-scan if both land before the re-calls;
   (c) 0.9 with its own re-scan later.
+  **Decision: (a) fold into 0.8.**
 - **D-A6. Sites whose breakpoint is not known to ~20 bp?** (a) **move it to the
   genome's own pileup (clips, CIGAR deletions, SA partners), else use the site
   coordinate if PRECISE, else no reference channel**; (b) always use the site
   coordinate; (c) take the minimum of the track over +-delta.
+  **Decision: (a) own pileup, else the PRECISE site coordinate, else no
+  reference channel.**
 - **D-A7. Calibration of `rho_c`, `eps`, `kappa`?** (a) theory from read length,
   insert model and thresholds; (b) **HG002 truth per size class, checked on the
   cohort's trios (transmission, Mendelian violations)**; (c) refit per cohort from
   confident own calls.
+  **Decision: (b) HG002 truth per size class, checked on the trios.**
 - **D-A8. Ship A0 (recalibrated negative binomial) first, on 0.7 stores?** (a) yes,
   as a 3.0 change and the fallback of A1; (b) only as the fallback.
+  **Decision: (a) yes, ship A0 first.**
 - **D-A9. uint8 saturating at 255, or uint16?** uint8 (saturates only in regions
   masked anyway) / uint16 (~+15-30 % size [estimate]).
+  **Decision: uint8, saturating at 255.** At 30x a 25 bp grid point counts ~22
+  reads [computed: 30 x (150 - 40) / 150]; 255 is reached only in high-copy repeats.
 
 Problem B
 
 - **D-B1. Mappability source and k?** (a) **GenMap on the exact FASTA, k 100, E 2**;
   (b) GenMap k 150, E 2 (read length); (c) Umap k100 multi-read; (d) GIAB
   low-mappability BEDs only.
+  **Decision: (a) GenMap, k 100, E 2.**
 - **D-B2. Store the all-MAPQ track or only the MAPQ 0 remainder?** (a) **the
   all-MAPQ track** (same units as `depth_raw`, simplest to use); (b) the remainder
   (smaller on the CRAM path, two arrays at every use).
+  **Decision: (a) the all-MAPQ track.**
 - **D-B3. Fast path source?** (a) **mosdepth `-Q 0` bedgraph from ghfc-ngs, scan
   count as fallback**; (b) scan count only (no ghfc-ngs change, no backfill pass,
   but read-start counts beside a median-coverage primary track); (c) bedgraph only
   (stores without it lack the track).
+  **Decision: (a) mosdepth `-Q 0` bedgraph, scan count as fallback.**
 - **D-B4. Normalisation of the all-MAPQ track?** (a) its own panel statistics in the
   next PoN version; (b) ratio to the primary track's panel; (c) none until the
   calling work starts.
+  **Decision: (a) its own panel statistics, in the next PoN version after 0.3.**
 - **D-B5. Reporting of paralog-aggregate events?** (a) **a flag and aggregate CN,
   not PASS until evaluated**; (b) a separate call class in their own VCF section;
   (c) annotations on existing `LowMap` calls only.
+  **Decision: (a) a flag and aggregate CN, not PASS until evaluated.**
 - **D-B6. ghfc-ngs: separate process or second command in `MOSDEPTH`?** (a)
   **separate process** (backfill without recomputing MAPQ 40); (b) same task (one
   CRAM staging).
+  **Decision: (a) separate process.**
 
 ---
 
@@ -548,8 +582,8 @@ Developer days are estimates; compute (re-scans, backfill) is separate.
 
 | # | Step | Depends on | Effort |
 |---|---|---|---|
-| 1 | Specification of `ref/span`, `ref/gap`, `depth_allmq` (this document, decisions D-A1-A5, D-A9, D-B2) and a brute-force pysam reference implementation for tests | decisions | 1 d |
-| 2 | Measure A1 and B sizes on two real 30x CRAMs (one ordinary, one junction-dense) with a throwaway scan: confirms D-A1/D-A2 | 1 | 1 d + one scan each |
+| 1 | Specification of `ref/span`, `ref/gap`, `depth_allmq` (this document, decisions D-A1-A5, D-A9, D-B2, as settled in section 5) and a brute-force pysam reference implementation for tests | decisions | 1 d |
+| 2 | Measure A1 and B sizes on two real 30x CRAMs (one ordinary, one junction-dense) with a throwaway scan: checks the sizes of the 25 bp / 100 bp choices of D-A1/D-A2 | 1 | 1 d + one scan each |
 | 3 | Scan: the two grid buffers, the feature exclusion, the all-MAPQ depth buffer (CRAM path and fast-path fallback); writer/reader, attrs, schema bump, completion marker, `--evidence-store` copy | 1, 0.8 branch | 3-4 d |
 | 4 | Tests: arrays equal to the reference implementation on golden-simulation BAM/CRAM; golden outputs regenerated (store listing changes, calls unchanged) | 3 | 1-2 d |
 | 5 | Fast path: `--depth-bedgraph-q0`, manifest column, Nextflow module | 3 | 1 d |
