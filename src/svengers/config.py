@@ -367,6 +367,10 @@ class ReferenceConfig:
     segdup_bed: str = ""
     lcr_bed: str = ""
     pop_cov_stdev_bw: str = ""       # population coverage stdev bigWig (optional)
+    # GenMap bedGraph (k 100, E 2) of this FASTA (workflows/build_grch38_resources.sh);
+    # `call` caches per-bin mappability (mean, unique fraction) in --resources. Not yet
+    # read by any calling step (mappability-aware calling is later work).
+    mappability_bedgraph: str = ""
     # contigs used for calling; everything else only feeds normalization
     call_contigs: tuple[str, ...] = tuple(
         [f"chr{i}" for i in range(1, 23)] + ["chrX", "chrY"]

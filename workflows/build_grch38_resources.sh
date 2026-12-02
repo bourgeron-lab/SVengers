@@ -91,3 +91,19 @@ else
   log "MISMATCH: a source has changed since the paper; results will differ from the published ones"
   exit 1
 fi
+
+# 5. optional (3.0): mappability, GenMap k 100, E 2 on this exact FASTA (`mappability_bedgraph`).
+#    Set GENMAP=/path/to/genmap (1.3.0) to build it. The index needs ~10 bytes per base of
+#    RAM (~31 GB) and the run takes hours: on the GHFC cluster, 32 threads, see
+#    docs/RESOURCES.md for measured time and memory. Not read by the paper's models.
+if [ -n "${GENMAP:-}" ]; then
+  MAP=genmap_k100_e2.bedgraph.gz
+  if [ ! -s "$MAP" ]; then
+    log "GenMap index (k 100, E 2) of $FASTA"
+    [ -d genmap_idx ] || "$GENMAP" index -F "$FASTA" -I genmap_idx
+    "$GENMAP" map -K 100 -E 2 -T "${THREADS:-16}" -I genmap_idx -O genmap_k100_e2 -bg
+    bgzip -f genmap_k100_e2.bedgraph && tabix -f -p bed "$MAP"
+  fi
+  echo "${MAPPABILITY_MD5:-unset}  $MAP" | md5sum -c - \
+    || log "WARNING: $MAP differs from the GHFC build (MAPPABILITY_MD5 in docs/RESOURCES.md)"
+fi
