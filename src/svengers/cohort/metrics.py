@@ -264,6 +264,9 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
          "Absolute discordance between nominating-sample count and re-genotyped carriers "
          "(only the 'fewer carriers than nominations' direction is flagged)"),
         ("HWE_P", "1", "Float", "Founder Hardy-Weinberg exact p-value"),
+        ("EM_AF", "1", "Float",
+         "Alt-allele frequency the per-site genotype priors used (EM over the genotype "
+         "likelihoods of every sample; GT/GQ are posteriors at Hardy-Weinberg priors)"),
         ("CARRIER_FRAC", "1", "Float", "Fraction of genotyped samples carrying the variant"),
         ("CN_DISC", "1", "Float",
          "Fraction of carriers whose copy number contradicts SVTYPE (DUP with CN<=1, DEL with CN>=3)"),
@@ -350,10 +353,10 @@ def _block_columns(tables: list, i0: int, i1: int) -> dict:
     """Rows [i0, i1) of every sample's table as (sites x samples) arrays."""
     import numpy as np
 
-    from .gtable import COLUMNS
+    from .gtable import ALL_COLUMNS
 
-    names = ("nalt", "gq", "cn", "rd", "pe", "sr", "rq")
-    out = {k: np.empty((i1 - i0, len(tables)), dtype=COLUMNS[k][0]) for k in names}
+    names = ("nalt", "gq", "cn", "rd", "pe", "sr", "rq", "flags", "pl0", "pl1", "pl2")
+    out = {k: np.empty((i1 - i0, len(tables)), dtype=ALL_COLUMNS[k][0]) for k in names}
     for k, t in enumerate(tables):
         for name, col in t.block(names, i0, i1).items():
             out[name][:, k] = col
@@ -388,6 +391,8 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     from pysam.libcbgzf import BGZFile
 
     from .fmtcols import FT_MISSING, FT_PASS, FT_WEAK, BlockFormatter
+    from .gtable import FLAG_OWN
+    from .hwe import site_em
 
     i0, i1, part = task
     sh = _SHARED
@@ -406,6 +411,9 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
         known_common_frac, trio,
     )
     known = _KnownSites(sh["known_sites"]) if sh["known_sites"] else None
+    # per-site priors need a cohort to estimate f from: in a family run the EM
+    # follows its few genomes (one carrier in a trio is f = 1/3)
+    hwe_priors = sh.get("hwe_priors", True) and len(samples) >= sh.get("hwe_min_samples", 50)
     counts = dict.fromkeys(_COUNT_KEYS, 0)
     n_rec = i1 - i0
     blk = _block_columns(sh["tables"], i0, i1)
@@ -428,14 +436,22 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             for k, v in rec.info.items():
                 new.info[k] = v
 
+            svtype = rec.info.get("SVTYPE", "")
+            sex_contig = rec.contig in SEX_CONTIGS
+            ploidy = np.where(male, 1, 2) if sex_contig else np.full(len(samples), 2)
+            if hwe_priors:
+                # per-site priors: Hardy-Weinberg at the site's EM allele frequency
+                pl = np.stack([blk["pl0"][j], blk["pl1"][j], blk["pl2"][j]], axis=1)
+                em = site_em(pl, b_nalt[j], ploidy == 1,
+                             (blk["flags"][j] & FLAG_OWN).astype(bool))
+                if em is not None:
+                    b_nalt[j], b_gq[j], em_af = em
+                    new.info["EM_AF"] = round(em_af, 6)
             col_nalt = b_nalt[j]
             col_cn = b_cn[j]
             col_gq = b_gq[j]
             col_rd = b_rd[j]
             called = col_nalt >= 0
-            svtype = rec.info.get("SVTYPE", "")
-            sex_contig = rec.contig in SEX_CONTIGS
-            ploidy = np.where(male, 1, 2) if sex_contig else np.full(len(samples), 2)
             col_pe = b_pe[j]
             weak = (col_nalt > 0) & weak_genotype(svtype, end - start, col_pe, col_rd, trio,
                                                   junc_frac=rec.info.get("JUNC_FRAC") if has_junc_frac else None)
@@ -625,6 +641,8 @@ def run_cohort_filter(
     trio: dict | None = None,
     jobs: int = 1,
     mmap: bool = False,
+    hwe_priors: bool = True,
+    hwe_min_samples: int = 50,
 ) -> dict[str, int]:
     """Assemble the per-sample genotype tables (``genotype_tsvs``: binary
     ``.gt.npz`` tables, or text tables of earlier runs, converted to binary
@@ -636,7 +654,13 @@ def run_cohort_filter(
     in site order, so the records are identical whatever ``jobs``. ``trio``
     overrides ``TRIO_DEFAULTS`` (LowTransmission / DeNovoExcess
     thresholds); the trio flags need a ``pedigree``. ``mmap``: read the
-    tables through memory maps instead of positioned reads (gtable)."""
+    tables through memory maps instead of positioned reads (gtable).
+    ``hwe_priors``: GT/GQ re-weighed with per-site Hardy-Weinberg priors at
+    the site's EM allele frequency (svengers.cohort.hwe; tables with genotype
+    likelihoods only) when the run has at least ``hwe_min_samples`` samples
+    (in a family run the estimate follows its few genomes: in the golden trio
+    it turned the father's and the mother's correct genotypes wrong); off, or
+    in a smaller run, the per-sample genotypes are taken as they are."""
     import shutil
     import tempfile
 
@@ -727,6 +751,7 @@ def run_cohort_filter(
             known_common_frac=known_common_frac,
             known_artifacts=known_artifacts,
             trio={**TRIO_DEFAULTS, **(trio or {})}, trio_idx=trio_idx,
+            hwe_priors=hwe_priors, hwe_min_samples=hwe_min_samples,
         )
         warm_up()   # numba kernels compiled (or loaded) once, before the fork
 

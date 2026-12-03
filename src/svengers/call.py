@@ -23,6 +23,7 @@ from .extract import baf as baf_mod
 from .extract import depth as depth_mod
 from .extract.store import EvidenceStore, EvidenceStoreWriter, InsertModel
 from .genotype.likelihood import ContigData, Genotyper
+from .genotype.refcounts import Slider, annotate, junction_arrays, store_tracks
 from .karyotype import autosomal_aneuploidies, sex_ploidy
 from .legacy import RAW_CALLS_SUFFIXES
 from .merge_candidates import reconcile
@@ -523,6 +524,7 @@ def run_call(
         coverage = mean_depth * (insert.read_length or 150.0) / bin_size
     writer.set_meta(coverage=coverage)
     genotyper = Genotyper(config.genotype, config.segment.max_cn)
+    slider = Slider(fasta) if config.genotype.ref_channel else None
     # hidden split reads: clip realignment dominates the time once the CRAM
     # scan is done (~2 min per chromosome), contigs in parallel
     hidden: dict[str, list] = {}
@@ -589,9 +591,22 @@ def run_call(
             mean_depth=coverage,
             sigma0=hmm.fit_sigma0(ratio[name], mask[name], ploidy[name]),
             extra_sd=extra_sd.get(name),
+            pair_min_size=(max(int(config.genotype.ref_pair_min_sigma * insert.sigma),
+                               config.genotype.ref_pair_min_bp)
+                           if insert.sigma else 2**62),
         )
+        # reference reads / pairs at each call's breakpoints (store schema 0.8):
+        # the beta-binomial junction term, the same counts the cohort genotyper reads
+        ref_span = ref_gap = junc = None
+        if slider is not None and run_store is not None:
+            ref_span, ref_gap = store_tracks(run_store, name)
+            if ref_span is not None and ev is not None:
+                junc = junction_arrays(ev.sr, ev.cig)
         for call in contig_calls:
             if call.source != "INSERT":  # INSERT calls are pre-genotyped by the detector
+                if ref_span is not None:
+                    annotate(call, ref_span, ref_gap, junc, slider,
+                             config.genotype.ref_max_slide)
                 genotyper.genotype(call, data)
 
         # sub-insert DELs from the local insert-size shift (no clean junction)

@@ -33,7 +33,6 @@ _MIN_RATIO_VAR = 0.05
 _MAX_DEPTH_BINS = 200      # cap on effective depth-informative bins
 _MAX_BAF_SITES = 50        # cap on effective BAF sites
 _FLANK_BINS = 5            # bins each side giving an edge bin's copy ratio outside the event
-_JUNCTION_EFFICIENCY = 0.12  # detectable junction reads per unit of haploid coverage
 _HET_OVERDISPERSION = 2.0   # local het density varies ~2x around the contig rate
 
 
@@ -74,6 +73,31 @@ def _nb_loglik(count: int, mean: float, alpha: float) -> float:
         gammaln(count + r) - gammaln(r) - gammaln(count + 1)
         + r * np.log(p) + count * np.log1p(-p)
     )
+
+
+def _bb_loglik(alt: int, total: int, p: float, kappa: float) -> float:
+    """Beta-binomial log-likelihood of `alt` alt observations among `total`
+    (alt + reference), mean alt fraction p, concentration kappa."""
+    if total <= 0:
+        return 0.0
+    p = min(max(p, 1e-6), 1 - 1e-6)
+    a, b = kappa * p, kappa * (1 - p)
+    return float(
+        gammaln(total + 1) - gammaln(alt + 1) - gammaln(total - alt + 1)
+        + betaln(alt + a, total - alt + b) - betaln(a, b)
+    )
+
+
+def alt_fraction(dosage: int, ploidy: int, svtype: str, rho: float,
+                 eps0: float, eps2: float) -> float:
+    """Expected alt / (alt + ref) of a genome with `dosage` alt copies of `ploidy`."""
+    if dosage <= 0:
+        return eps0
+    if svtype == "DUP":     # tandem: the duplicated haplotype keeps its reference junctions
+        return dosage * rho / (dosage * rho + ploidy)
+    if dosage >= ploidy:
+        return 1.0 - eps2
+    return dosage * rho / (dosage * rho + (ploidy - dosage))
 
 
 def _baf_loglik(
@@ -145,13 +169,21 @@ class ContigData:
     mean_depth: float        # diploid-normalized units of the ratio denominator
     sigma0: float
     het_rate: float | None = None  # clear hets per bp on the contig; None: no paralog check
+    pair_min_size: int = 2**62   # smallest event the reference pair channel informs (5 insert sigmas)
     extra_sd: np.ndarray | None = None  # per-bin relative population spread (PoN variance mode)
 
 
 class Genotyper:
-    def __init__(self, config: GenotypeConfig, max_cn: int = 5):
+    def __init__(self, config: GenotypeConfig, max_cn: int = 5, site_background: bool = False):
+        """`site_background`: support is counted around a site for any genome (cohort
+        genotyper): the genotype likelihoods written for the cohort's per-site
+        priors (``call.gl``) use the fitted 0/0 background of such counts
+        (junction_rate_ref). GT, GQ and RQ keep the mismap term in every case: under
+        the random-locus priors the fitted background would call most carriers at a
+        site 0/0 (see GenotypeConfig)."""
         self.config = config
         self.max_cn = max_cn
+        self.site_background = site_background
 
     def _genotypes(self, ploidy: int) -> list[tuple[tuple[int, int], int]]:
         """(GT tuple, alt dosage) per genotype, with priors aligned."""
@@ -186,29 +218,50 @@ class Genotyper:
         support = call.pe_support + call.sr_support + call.cig_support
         haploid_cov = data.mean_depth / 2.0
 
+        use_ref = self.config.ref_channel and not np.isnan(call.ref_reads)
         genotypes = self._genotypes(data.ploidy)
         logp = self._priors(data.ploidy).copy()
+        # reference channel: the beta-binomial on alt / (alt + reference) tells
+        # the carrier genotypes apart (het against hom), entered relative to the
+        # best of them so that it never moves a site towards 0/0 by itself
+        ref_terms = None
+        if use_ref:
+            carriers = [d for _gt, d in genotypes if d > 0]
+            bb = {d: self._ref_loglik(call, d, data) for d in carriers}
+            top = max(bb.values()) if bb else 0.0
+            ref_terms = {d: bb[d] - top for d in carriers}
         # sub-bin dilution: a 100 bp event only shifts its 1 kb bin's depth by
         # ~10%, so the expected ratio must be pulled toward 1 accordingly —
         # otherwise the depth term vetoes every junction-supported small event
         span = (b1 - b0) * data.bin_size
         dilution = min(1.0, call.size / span) if span else 1.0
+        bg_shift = 0.0   # site background minus mismap term, 0/0 only, for call.gl
         for i, (_gt, dosage) in enumerate(genotypes):
             if len(ratio):
                 expected = expected_ratio(dosage, call.svtype, data.ploidy)
                 baseline = data.ploidy / 2.0
                 diluted = baseline + (expected - baseline) * dilution
                 logp[i] += _ratio_loglik(ratio, diluted, data.sigma0, xsd)
-            rate = (
-                self.config.mismap_rate * data.mean_depth
-                if dosage == 0
-                else _JUNCTION_EFFICIENCY * haploid_cov * dosage
-            )
-            # junction term only informs when junction evidence was collected
-            if call.source != "DEPTH" or support > 0:
-                logp[i] += _nb_loglik(
-                    support, rate, self.config.junction_overdispersion
-                )
+            if call.source != "DEPTH" or support > 0 or use_ref:
+                # negative binomial on the alt count: expected support by size
+                # class and genotype; a haploid carrier (dosage 1 of 1) uses the
+                # 0/1 rate. It decides carrier against non-carrier: the absolute
+                # count is the evidence there (a dozen junction reads at a
+                # reference site are unlikely whatever the reference count)
+                if dosage == 0:
+                    rate = self.config.mismap_rate * data.mean_depth
+                    alpha = self.config.mismap_overdispersion
+                    if self.site_background:
+                        per_unit, alpha0 = self.config.background_params(call.size)
+                        if per_unit is not None:
+                            bg_shift = (_nb_loglik(support, per_unit * haploid_cov, alpha0)
+                                        - _nb_loglik(support, rate, alpha))
+                else:
+                    per_unit, alpha = self.config.junction_params(call.size, dosage)
+                    rate = per_unit * haploid_cov
+                logp[i] += _nb_loglik(support, rate, alpha)
+            if ref_terms is not None and dosage > 0:
+                logp[i] += ref_terms[dosage]
             logp[i] += self._baf_loglik_safe(hets, dosage, call.svtype, data.ploidy)
 
         # how firmly the data alone (flat prior) rule out the event: a parent
@@ -217,6 +270,10 @@ class Genotyper:
         # parents look like confirmed de novo
         lik = logp - self._priors(data.ploidy)
         lik -= lik.max()
+        gl = lik.copy()
+        gl[0] += bg_shift
+        gl -= gl.max()
+        call.gl = tuple(float(x) for x in gl)
         p_flat = np.exp(lik)
         p_flat /= p_flat.sum()
         call.rq = int(min(99, -10 * np.log10(max(1 - p_flat[0], 1e-10))))
@@ -269,6 +326,25 @@ class Genotyper:
             call.mean_ratio = float(ratio.mean())
             call.n_bins = int(b1 - b0)
             call.masked_frac = float(sel_mask.mean())
+
+    def _ref_loglik(self, call: CNVCall, dosage: int, data: ContigData) -> float:
+        """Beta-binomial junction term on alt / (alt + reference), reads and
+        (for events of at least `pair_min_size`) pairs."""
+        c = self.config
+        ll = 0.0
+        channels = [("reads", call.sr_support + call.cig_support, call.ref_reads)]
+        if call.size >= data.pair_min_size:
+            channels.append(("pairs", call.pe_support, call.ref_pairs))
+        for name, alt, ref in channels:
+            total = int(round(alt + ref))
+            if total <= 0:
+                continue
+            rho, kappa, eps2 = c.ref_params(call.size, name)
+            eps0 = c.ref_eps0_reads if name == "reads" else c.ref_eps0_pairs
+            p = alt_fraction(dosage, data.ploidy, call.svtype, rho, eps0, eps2)
+            ll += _bb_loglik(int(alt), max(total, int(alt)), p,
+                             c.ref_kappa0 if dosage == 0 else kappa)
+        return ll
 
     def _paralog_dense(self, n_het: int, length: int, het_rate: float | None) -> bool:
         """More hets than a diploid stretch of this length yields: they come

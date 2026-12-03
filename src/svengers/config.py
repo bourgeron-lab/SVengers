@@ -7,6 +7,7 @@ for 30-40x Illumina PCR-free WGS on GRCh38.
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import tomllib
 from dataclasses import dataclass, field
@@ -168,12 +169,117 @@ class BreakpointConfig:
 class GenotypeConfig:
     """Unified genotype likelihood."""
 
+    # 0/0 junction term of the genotype: mismap_rate x mean depth expected, NB
+    # overdispersion mismap_overdispersion (2.8). The likelihoods written for the
+    # cohort's per-site priors use junction_rate_ref below instead.
     mismap_rate: float = 0.005       # P(supporting read | no variant)
+    mismap_overdispersion: float = 0.75
+    # Expected junction support (PE + SR + CG) of a carrier, per unit of haploid
+    # coverage, by event size class and genotype (3.0, design A0, decision D-A7).
+    # Size classes are bounded by `junction_size_edges` (bp): < 150, 150-300,
+    # 300-1k, 1-5k, >= 5k. Fitted on HG002: support counted from the store, as
+    # the cohort genotyper counts it, at every GIAB v5.0q deletion inside the
+    # benchmark regions (11,094, called or not, so carriers without a junction
+    # read are included), 10 % trimmed means; the CRAM and the cohort fast path
+    # agree within 0.01 (41x, 2026-12-02). A 0/1 carrier yields 0.44-0.69 reads
+    # per unit below 1 kb and ~1.1 above; a 1/1 carrier 1.3-2.7 times as many.
+    # Until 2.8 the model used 0.12 x dosage at every size (3-12x too low), so a
+    # well-supported het was pushed to 1/1: on the junction term alone (flat
+    # prior) 0/1 vs 1/1 accuracy was 0.37-0.43, now 0.57-0.77. A haploid carrier
+    # (male chrX/chrY) uses the 0/1 rate. The 2.8 model is junction_size_edges =
+    # [], junction_rate_het = [0.12], junction_rate_hom = [0.24],
+    # junction_overdispersion = 0.75 (junction_overdispersion_ref as is).
+    junction_size_edges: tuple[int, ...] = (150, 300, 1000, 5000)
+    junction_rate_het: tuple[float, ...] = (0.48, 0.44, 0.69, 1.07, 1.09)
+    junction_rate_hom: tuple[float, ...] = (0.64, 0.76, 1.36, 2.86, 2.67)
     # junction-read counts are overdispersed (mapping efficiency varies per
-    # locus): negative-binomial variance = mu + alpha*mu^2. Poisson (alpha=0)
-    # over-trusts the count and miscalls het vs hom on small events — the
-    # dominant Mendelian-violation mode measured on the CANDY_ghent cohort.
-    junction_overdispersion: float = 0.75
+    # locus): negative-binomial variance = mu + alpha*mu^2, one alpha per size
+    # class (or one number for all). Maximum likelihood on the same HG002 sites
+    # (0/1 and 1/1 together, rates fixed as above): heavy tails below 150 bp and
+    # above 5 kb (junctions in repeats). It also sets how much a carrier without
+    # any junction read is allowed: P(0 | 0/1) ~ 0.3 at 120 bp and 40x, about
+    # the share of HG002 carriers with none (6-17 % per class, more at small
+    # sizes once the call itself is required), so a parent with no read at a
+    # small site keeps a low RQ.
+    junction_overdispersion: float | tuple[float, ...] = (2.77, 1.08, 0.77, 0.79, 4.64)
+    # Junction support of a non-carrier at a site, per unit of haploid coverage
+    # by size class, and its overdispersion (one alpha per class, or one
+    # number): the 0/0 term of the genotype likelihoods the cohort genotyper
+    # writes (PL, for cohort-filter's per-site Hardy-Weinberg priors, runs of >=
+    # 50 genomes). Empty: the mismap term (2.8). Not for GT/GQ/RQ: under the
+    # random-locus het prior (1e-4, 9.2 nats) a 500 bp het with 12 reads at 40x
+    # leads by 4.4 nats only (14 reads: 5.8) and would come out 0/0. On HG002 at
+    # real cohort sites every setting tried lies on one trade-off curve (carriers
+    # found / PASS-site non-carriers called carrier: mismap term 7,001 / 482,
+    # this background with het prior 0.1 6,198 / 170): the background does not
+    # separate better, it makes the likelihoods honest, which the per-site EM
+    # needs (with the mismap term non-carriers' stray reads lean carrier and the
+    # frequency runs away).
+    # Fitted 2026-12-03 on HG002 (41x) at the 35,144 dataset_paper PASS deletion
+    # sites inside the GIAB benchmark regions with no HG002 event within 1 kb,
+    # support counted as the cohort genotyper counts it, NB maximum likelihood
+    # per class: 4+ reads at 8-19 % of them. 2.8's mismap_rate x depth expected
+    # 0.01 per unit, 6-10x too few: on dataset_paper half of the non-carriers
+    # with 2+ stray reads leaned carrier on their own likelihoods, and only the
+    # 1e-4 het prior kept them 0/0 (trios and per-site priors, review C.2,
+    # 2026-12-03). The 24,496 sites failing the cohort filters are another
+    # population (0.22-0.49 per unit, 4+ reads at 23-75 %: clip clusters
+    # everyone has) and are left out: fitted together, their tail made a
+    # well-supported carrier look like noise. Counting only clips that stack
+    # within a few bp was tried and rejected: it halves the background but also
+    # a carrier's count (its clips scatter too: microhomology, repeats), does
+    # not separate carriers better at PASS sites (AUC 0.81 vs 0.82 at 150-300
+    # bp), and lost carriers when forced on HG002 (accuracy 0.49 -> 0.36).
+    junction_rate_ref: tuple[float, ...] = (0.068, 0.085, 0.100, 0.067, 0.061)
+    junction_overdispersion_ref: float | tuple[float, ...] = (0.58, 0.42, 0.36, 1.56, 1.79)
+    # Reference-allele channel (store schema 0.8, design A1, 2.3): where the
+    # store has ref/span and ref/gap and a breakpoint can be placed, a
+    # beta-binomial on alt / (alt + ref), per channel (reads: SR + CG against
+    # ref/span; pairs: PE against ref/gap, for events of at least
+    # ref_pair_min_sigma insert sigmas and ref_pair_min_bp), tells 0/1 from 1/1;
+    # the negative binomial above still decides carrier against non-carrier
+    # (see below). The alt fraction of a
+    # carrier with d of p copies is d rho / (d rho + p - d) for a deletion
+    # (1 - eps2 when d = p) and d rho / (d rho + p) for a tandem duplication (its
+    # reference junctions stay); ref_eps0_* at 0/0. rho (alt per ref efficiency),
+    # kappa (concentration) and eps2 by size class of ref_size_edges.
+    # Not where the event slides more than ref_max_slide bp along a tandem
+    # repeat (svengers.genotype.refcounts): a read of the alt allele covering a
+    # breakpoint without spanning the repeat matches the reference there. That
+    # needs reference.fasta; without it the channel is off.
+    # Fitted on HG002 (decision D-A7): reads and pairs counted from the
+    # production-path store at the 10,732 autosomal GIAB v5.0q deletions of the
+    # benchmark regions and 264 null sites, breakpoints refined to the genome's
+    # pileup (61 % both, 20 % one), maximum likelihood per class, reads on the
+    # sites sliding <= 20 bp (2026-12-02). 0/1 against 1/1 on the reads channel
+    # alone: 0.72 / 0.81 / 0.92 / 0.95 / 0.94 per size class there, 0.48-0.57 on
+    # the sites sliding further (hence the cut). A 1/1 carrier still keeps 29 %
+    # (< 150 bp) and 18 % (150-300 bp) "reference" reads at its breakpoints, and
+    # kappa stays low (1.8-5): real reads are far noisier than the simulation's
+    # (kappa 40). Pairs: 0.88 (1-5 kb), 0.79 (>= 5 kb), useless below 1 kb (a
+    # short deletion's alt pairs look concordant), hence ref_pair_min_bp.
+    ref_channel: bool = True
+    ref_size_edges: tuple[int, ...] = (150, 300, 1000, 5000)
+    ref_max_slide: int = 20
+    ref_rho_reads: tuple[float, ...] = (0.76, 0.66, 0.69, 0.51, 0.59)
+    ref_kappa_reads: tuple[float, ...] = (1.8, 2.5, 3.6, 5.0, 3.4)
+    ref_eps2_reads: tuple[float, ...] = (0.291, 0.177, 0.053, 0.048, 0.047)
+    ref_rho_pairs: tuple[float, ...] = (0.77, 0.77, 0.77, 0.77, 0.58)
+    ref_kappa_pairs: tuple[float, ...] = (4.7, 4.7, 4.7, 4.7, 1.8)
+    ref_eps2_pairs: tuple[float, ...] = (0.019, 0.019, 0.019, 0.019, 0.042)
+    # The beta-binomial separates 0/1 from 1/1 only: on the alt fraction alone a
+    # carrier is too weakly told from a non-carrier (12 alt of 32 reads: 7.3 nats,
+    # under the 9.2 of the het prior; on HG002 95 % of the true carriers came out
+    # 0/0), so carrier against non-carrier stays with the negative binomial on
+    # the alt count. ref_eps0_* and ref_kappa0 (0/0: the 264 null sites of the
+    # fit, tight around a small alt fraction, kappa 14-58 for reads, no alt pair)
+    # serve alt_fraction and the tests; the genotyper does not use the 0/0
+    # beta-binomial yet.
+    ref_eps0_reads: float = 0.02
+    ref_eps0_pairs: float = 0.005
+    ref_kappa0: float = 30.0
+    ref_pair_min_sigma: float = 5.0
+    ref_pair_min_bp: int = 1000
     baf_overdispersion: float = 50.0  # beta-binomial concentration for BAF terms
     het_prior: float = 1e-4          # prior P(0/1) at a random locus
     hom_prior: float = 1e-6          # prior P(1/1)
@@ -194,6 +300,61 @@ class GenotypeConfig:
     # check, 3,201 at 1e-3, 3,053 at 1e-2, 2,921 at 0.05 (original BAF:
     # 2,840, 2,862 with the check at 0.05). 0 turns the check off.
     baf_paralog_p: float = 0.05
+
+    def __post_init__(self) -> None:
+        n = len(self.junction_size_edges) + 1
+        alpha = self.junction_overdispersion
+        sizes = {len(self.junction_rate_het), len(self.junction_rate_hom)}
+        if not isinstance(alpha, (int, float)):
+            sizes.add(len(alpha))
+        if sizes != {n}:
+            raise ValueError(
+                f"[genotype] junction_rate_het, junction_rate_hom and junction_overdispersion "
+                f"need {n} values (one per size class of junction_size_edges)"
+            )
+        if list(self.junction_size_edges) != sorted(self.junction_size_edges):
+            raise ValueError("[genotype] junction_size_edges must be increasing")
+        alpha0 = self.junction_overdispersion_ref
+        if self.junction_rate_ref and len(self.junction_rate_ref) != n:
+            raise ValueError(f"[genotype] junction_rate_ref needs {n} values (one per size class "
+                             "of junction_size_edges), or none for mismap_rate x depth")
+        if self.junction_rate_ref and not isinstance(alpha0, (int, float)) and len(alpha0) != n:
+            raise ValueError(f"[genotype] junction_overdispersion_ref needs {n} values or one")
+        m = len(self.ref_size_edges) + 1
+        for name in ("ref_rho_reads", "ref_kappa_reads", "ref_eps2_reads", "ref_rho_pairs",
+                     "ref_kappa_pairs", "ref_eps2_pairs"):
+            if len(getattr(self, name)) != m:
+                raise ValueError(f"[genotype] {name} needs {m} values (one per size class "
+                                 "of ref_size_edges)")
+        if list(self.ref_size_edges) != sorted(self.ref_size_edges):
+            raise ValueError("[genotype] ref_size_edges must be increasing")
+
+    def junction_params(self, size: int, dosage: int) -> tuple[float, float]:
+        """(expected support per unit of haploid coverage, NB overdispersion) of a
+        carrier with `dosage` alt copies (1 or 2) of an event of `size` bp."""
+        k = bisect.bisect_right(self.junction_size_edges, size)
+        rate = (self.junction_rate_hom if dosage >= 2 else self.junction_rate_het)[k]
+        alpha = self.junction_overdispersion
+        return float(rate), float(alpha if isinstance(alpha, (int, float)) else alpha[k])
+
+    def background_params(self, size: int) -> tuple[float | None, float]:
+        """(expected support of a non-carrier at a site per unit of haploid coverage,
+        or None for mismap_rate x mean depth; NB overdispersion) for `size` bp."""
+        k = bisect.bisect_right(self.junction_size_edges, size)
+        if not self.junction_rate_ref:
+            return None, float(self.mismap_overdispersion)
+        alpha = self.junction_overdispersion_ref
+        return (float(self.junction_rate_ref[k]),
+                float(alpha if isinstance(alpha, (int, float)) else alpha[k]))
+
+    def ref_params(self, size: int, channel: str) -> tuple[float, float, float]:
+        """(rho, kappa, eps2) of the beta-binomial for `channel` ("reads" or "pairs")."""
+        k = bisect.bisect_right(self.ref_size_edges, size)
+        if channel == "reads":
+            return (float(self.ref_rho_reads[k]), float(self.ref_kappa_reads[k]),
+                    float(self.ref_eps2_reads[k]))
+        return (float(self.ref_rho_pairs[k]), float(self.ref_kappa_pairs[k]),
+                float(self.ref_eps2_pairs[k]))
 
 
 @dataclass(frozen=True)
@@ -417,7 +578,7 @@ def load_config(path: str | Path | None = None, **overrides: dict) -> Config:
         unknown = set(section_data) - valid
         if unknown:
             raise ValueError(f"Unknown option(s) in [{section}]: {sorted(unknown)}")
-        if "call_contigs" in section_data:
-            section_data["call_contigs"] = tuple(section_data["call_contigs"])
+        # TOML arrays come as lists: tuples, as the (frozen) defaults are
+        section_data = {k: tuple(v) if isinstance(v, list) else v for k, v in section_data.items()}
         kwargs[section] = cls(**section_data)
     return Config(**kwargs)

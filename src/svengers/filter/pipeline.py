@@ -323,6 +323,7 @@ def run_filter(
                             rec.contig, *spans[i], svtypes[i], rec.info.get("SOURCE", "DEPTH"),
                             int(fmt.get("PE") or 0), int(fmt.get("SR") or 0),
                             int(fmt.get("CG") or 0),
+                            precise="IMPRECISE" not in rec.info,
                         )
                         if alt is not None and alt[0] != (-1, -1):
                             fmt["GT"], fmt["GQ"] = alt

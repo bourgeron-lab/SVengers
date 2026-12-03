@@ -21,6 +21,7 @@ import pysam
 from ..config import Config
 from ..extract.store import PE_DEL, PE_DUP, SR_LEFT_CLIP, SR_RIGHT_CLIP, EvidenceStore
 from ..genotype.likelihood import ContigData, Genotyper
+from ..genotype.refcounts import Slider, annotate, store_tracks
 from ..segment.hmm import fit_sigma0
 from ..variants import SOURCE_BOTH, SOURCE_DEPTH, CNVCall
 from ..vcfout import span, spec_coords
@@ -32,9 +33,22 @@ GENOTYPE_COLUMNS = [
     "sample", "gt", "gq", "cn", "cnq", "rd", "pe", "sr", "cig", "baf_n", "baf_dev",
     "own",  # 1: this sample's own passing call nominated the site (sites.members.tsv.gz)
     "rq",   # reference quality from the likelihood alone (flat prior), for de novo checks
+    "pl",   # phred genotype likelihoods 0/0,0/1,1/1 (flat prior; 255: impossible), for
+            # the cohort's per-site priors (cohort-filter)
 ]
 
 _SR_TOL = 100  # bp tolerance around site breakpoints for SR support
+
+
+def pl_string(gl: tuple[float, ...]) -> str:
+    """Phred-scaled genotype likelihoods "0/0,0/1,1/1" (0 for the best, capped at
+    254); a haploid site (0, 1) is written "0/0,255,1/1" (255: impossible)."""
+    if not gl:
+        return ""
+    ph = [min(254, int(round(-10.0 * g / np.log(10.0)))) for g in gl]
+    if len(ph) == 2:
+        ph = [ph[0], 255, ph[1]]
+    return ",".join(str(x) for x in ph)
 
 
 class StoreGenotyper:
@@ -44,7 +58,7 @@ class StoreGenotyper:
         self.config = config
         self.original_baf = not (config.genotype.rewritten_baf if rewritten_baf is None
                                  else rewritten_baf)
-        self.genotyper = Genotyper(config.genotype, config.segment.max_cn)
+        self.genotyper = Genotyper(config.genotype, config.segment.max_cn, site_background=True)
         self.mean_depth = float(store.meta["mean_depth"])
         self.coverage = float(store.meta.get("coverage", self.mean_depth))
         self.ploidy: dict[str, int] = {
@@ -53,9 +67,18 @@ class StoreGenotyper:
         insert_mu = float(store.meta.get("insert_mu", 0.0))
         insert_sigma = float(store.meta.get("insert_sigma", 0.0))
         self.pe_window = int(insert_mu + 3 * insert_sigma) if insert_mu else 1000
+        self.pair_min_size = (max(int(config.genotype.ref_pair_min_sigma * insert_sigma),
+                                  config.genotype.ref_pair_min_bp)
+                              if insert_sigma else 2**62)
         self._data: dict[str, ContigData] = {}
         self._has_junctions: dict[str, bool] = {}
         self._junc: dict[str, dict] = {}
+        self._ref: dict[str, tuple] = {}
+        fasta = config.reference.fasta
+        self._slider = Slider(fasta) if (config.genotype.ref_channel and fasta) else None
+        if config.genotype.ref_channel and not fasta:
+            logger.warning("no reference.fasta configured: the reference-allele channel is off "
+                           "(it needs the repeat context of each site)")
         # one contig at a time: the depth track, BAF and junction arrays of
         # the previous contig are dropped when the next one is asked for
         # (sites VCFs are contig-sorted; a whole genome's arrays were kept)
@@ -67,6 +90,7 @@ class StoreGenotyper:
             self._data.clear()
             self._has_junctions.clear()
             self._junc.clear()
+            self._ref.clear()
             self._current = contig
 
     def _contig_data(self, contig: str) -> ContigData | None:
@@ -92,6 +116,7 @@ class StoreGenotyper:
                     sigma0=fit_sigma0(ratio, mask, self.ploidy.get(contig, 2)),
                     het_rate=n_het / callable_bp if callable_bp else None,
                     extra_sd=self.store.pon_sd(contig),
+                    pair_min_size=self.pair_min_size,
                 )
                 self._has_junctions[contig] = self.store.has_junction_evidence(contig)
         return self._data[contig]
@@ -154,9 +179,24 @@ class StoreGenotyper:
                 n_cig = int(sel.sum())
         return n_pe, n_sr, n_cig
 
+    def _ref_annotate(self, call: CNVCall) -> None:
+        """Reference reads / pairs at the call's breakpoints, refined to this
+        genome's pileup (store schema 0.8; nothing on older stores)."""
+        if not self.config.genotype.ref_channel or call.svtype not in ("DEL", "DUP"):
+            return
+        contig = call.contig
+        if contig not in self._ref:
+            self._ref[contig] = store_tracks(self.store, contig)
+        span, gap = self._ref[contig]
+        if span is None:
+            return
+        junc = (self._junction_arrays(contig) if self._has_junctions.get(contig, False)
+                else None)
+        annotate(call, span, gap, junc, self._slider, self.config.genotype.ref_max_slide)
+
     def nonref(
         self, contig: str, start: int, end: int, svtype: str, source: str,
-        pe: int, sr: int, cig: int,
+        pe: int, sr: int, cig: int, precise: bool = False,
     ) -> tuple[tuple[int, int], int] | None:
         """(GT, GQ) of the most likely non-reference genotype of a call with
         this junction support, or None where the sample has no copy (chrY in
@@ -165,13 +205,14 @@ class StoreGenotyper:
         if data is None or data.ploidy == 0:
             return None
         call = CNVCall(contig=contig, start=start, end=end, svtype=svtype, source=source,
-                       pe_support=pe, sr_support=sr, cig_support=cig)
+                       pe_support=pe, sr_support=sr, cig_support=cig, precise=precise)
+        self._ref_annotate(call)
         self.genotyper.genotype(call, data)
         return call.gt_alt, call.gq_alt
 
     def genotype_site(
         self, site_id: str, contig: str, start: int, end: int, svtype: str,
-        own: bool = False,
+        own: bool = False, precise: bool = False,
     ) -> dict | None:
         """Force-genotype one site. ``own``: the sample's own passing call
         nominated the site, so the site is known to be present in it and the
@@ -188,8 +229,9 @@ class StoreGenotyper:
         call = CNVCall(
             contig=contig, start=start, end=end, svtype=svtype,
             source=SOURCE_BOTH if has_junc else SOURCE_DEPTH,
-            pe_support=pe, sr_support=sr, cig_support=cig,
+            pe_support=pe, sr_support=sr, cig_support=cig, precise=precise,
         )
+        self._ref_annotate(call)
         self.genotyper.genotype(call, data)
         if own and call.gt == (0, 0) and call.gt_alt != (-1, -1):
             call.gt, call.gq = call.gt_alt, call.gq_alt
@@ -202,7 +244,7 @@ class StoreGenotyper:
             "rd": round(call.mean_ratio, 4) if not np.isnan(call.mean_ratio) else "",
             "pe": pe, "sr": sr, "cig": cig, "baf_n": call.baf_n,
             "baf_dev": round(call.baf_dev, 4) if not np.isnan(call.baf_dev) else "",
-            "own": int(own), "rq": call.rq,
+            "own": int(own), "rq": call.rq, "pl": pl_string(call.gl),
         }
 
 
@@ -317,7 +359,8 @@ def run_genotype(
                                   precise=float(rec.info.get("PRECISE_FRAC", 1.0)) >= 0.5)
             else:
                 row = gtr.genotype_site(rec.id, rec.contig, *span(rec, spec), rec.info["SVTYPE"],
-                                        own=rec.id in own)
+                                        own=rec.id in own,
+                                        precise=float(rec.info.get("PRECISE_FRAC", 0.0)) >= 0.5)
             if row is not None:
                 if writer is not None:
                     writer.writerow(row)

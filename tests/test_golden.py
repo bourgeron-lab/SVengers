@@ -359,7 +359,14 @@ def test_recall_from_store_carries_the_evidence_over(golden_fixture, golden_run,
         del root.attrs[key]
     root.attrs["schema_version"] = "0.7"
     new = recall(old, tmp_path / "recall07")
-    assert _vcf_records(tmp_path / "recall07" / "SON.svengers.vcf.gz") == calls
+    # the same calls; without reference tracks the genotype falls back to the
+    # negative binomial on the alt count, so only the sample column may differ,
+    # and it has no RR / RP
+    def sites(text: str) -> list[str]:
+        return ["\t".join(ln.split("\t")[:8]) for ln in text.splitlines()]
+    recalled = _vcf_records(tmp_path / "recall07" / "SON.svengers.vcf.gz")
+    assert sites(recalled) == sites(calls)
+    assert ":RR:RP" not in recalled and ":RR:RP" in calls
     got = _junction_arrays(new)
     assert not any(k.split("/")[1] in ("oea", "cig_ins", "ref")
                    or k.endswith(("/strand", "/end", "/net")) for k in got)

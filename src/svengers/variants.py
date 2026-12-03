@@ -34,6 +34,11 @@ class CNVCall:
     cipos: tuple[int, int] = (0, 0)
     ciend: tuple[int, int] = (0, 0)
     precise: bool = False
+    # reference-allele evidence (store schema 0.8): reads and concordant pairs
+    # spanning the breakpoints (svengers.genotype.refcounts); NaN = no reference
+    # channel (older store, or no breakpoint this genome can place)
+    ref_reads: float = float("nan")
+    ref_pairs: float = float("nan")
 
     # BAF evidence
     baf_n: int = 0          # informative het sites inside the call
@@ -48,6 +53,9 @@ class CNVCall:
     gt_alt: tuple[int, int] = (-1, -1)
     gq_alt: int = 0
     rq: int = -1   # reference quality from the likelihood alone (flat prior); -1 unknown
+    # log-likelihood of each genotype (flat prior, max 0): (0/0, 0/1, 1/1), or
+    # (0, 1) on a haploid contig; what the cohort's per-site priors re-weigh
+    gl: tuple[float, ...] = ()
     sq: float = float("nan")         # calibrated quality from the ML filter
 
     filters: list[str] = field(default_factory=list)
