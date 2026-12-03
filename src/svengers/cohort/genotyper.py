@@ -20,6 +20,7 @@ import pysam
 
 from ..config import Config
 from ..extract.store import PE_DEL, PE_DUP, SR_LEFT_CLIP, SR_RIGHT_CLIP, EvidenceStore
+from ..genotype.clipverify import ContigReference, count_verified
 from ..genotype.likelihood import ContigData, Genotyper
 from ..genotype.refcounts import Slider, annotate, store_tracks
 from ..segment.hmm import fit_sigma0
@@ -35,6 +36,8 @@ GENOTYPE_COLUMNS = [
     "rq",   # reference quality from the likelihood alone (flat prior), for de novo checks
     "pl",   # phred genotype likelihoods 0/0,0/1,1/1 (flat prior; 255: impossible), for
             # the cohort's per-site priors (cohort-filter)
+    "srv",  # of the sr clips, those continuing across the deletion (DEL < clip_verify_max_size
+            # with a reference; empty: not measured), for cohort-filter's UnverifiedJunction
 ]
 
 _SR_TOL = 100  # bp tolerance around site breakpoints for SR support
@@ -79,6 +82,8 @@ class StoreGenotyper:
         if config.genotype.ref_channel and not fasta:
             logger.warning("no reference.fasta configured: the reference-allele channel is off "
                            "(it needs the repeat context of each site)")
+        self._verify_max = config.genotype.clip_verify_max_size if fasta else 0
+        self._refseq = ContigReference(fasta) if self._verify_max else None
         # one contig at a time: the depth track, BAF and junction arrays of
         # the previous contig are dropped when the next one is asked for
         # (sites VCFs are contig-sorted; a whole genome's arrays were kept)
@@ -142,6 +147,33 @@ class StoreGenotyper:
                 "cig_svlen": cig["svlen"].astype(np.int64),
             }
         return self._junc[contig]
+
+    def _clip_seqs(self, contig: str) -> tuple[np.ndarray, np.ndarray]:
+        """(offsets, blob) of the contig's clip sequences, aligned with
+        ``_junction_arrays(contig)["sr_pos"]``, loaded once."""
+        j = self._junction_arrays(contig)
+        if "sr_off" not in j:
+            seqs = self.store.sr_seqs(contig, 0, 2**62)
+            j["sr_off"], j["sr_blob"] = seqs.offsets.astype(np.int64), seqs.blob
+        return j["sr_off"], j["sr_blob"]
+
+    def _verified_clips(self, contig: str, start: int, end: int, svtype: str,
+                        sr: int, has_junc: bool) -> int:
+        """Clips counted in ``sr`` that continue across the deletion; -1 where
+        not measured (not a DEL below clip_verify_max_size, no reference, no
+        junction evidence)."""
+        if (svtype != "DEL" or not self._verify_max or end - start >= self._verify_max
+                or not has_junc):
+            return -1
+        if sr == 0:
+            return 0
+        ref = self._refseq.get(contig)
+        if ref is None:
+            return -1
+        j = self._junction_arrays(contig)
+        off, blob = self._clip_seqs(contig)
+        return count_verified(ref, j["sr_pos"], j["sr_side"], off, blob, start, end,
+                              _SR_TOL, SR_RIGHT_CLIP)
 
     def _junction_support(
         self, contig: str, start: int, end: int, svtype: str
@@ -231,6 +263,7 @@ class StoreGenotyper:
             source=SOURCE_BOTH if has_junc else SOURCE_DEPTH,
             pe_support=pe, sr_support=sr, cig_support=cig, precise=precise,
         )
+        srv = self._verified_clips(contig, start, end, svtype, sr, has_junc)
         self._ref_annotate(call)
         self.genotyper.genotype(call, data)
         if own and call.gt == (0, 0) and call.gt_alt != (-1, -1):
@@ -245,6 +278,7 @@ class StoreGenotyper:
             "pe": pe, "sr": sr, "cig": cig, "baf_n": call.baf_n,
             "baf_dev": round(call.baf_dev, 4) if not np.isnan(call.baf_dev) else "",
             "own": int(own), "rq": call.rq, "pl": pl_string(call.gl),
+            "srv": srv if srv >= 0 else "",
         }
 
 

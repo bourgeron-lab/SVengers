@@ -9,6 +9,7 @@
 ##FILTER=<ID=HighCarrierFrac,Description="Carried by >= 0.85 of the genotyped samples (reference/mappability artifact)">
 ##FILTER=<ID=LowTransmission,Description="Transmitted to < 0.2 of the children of a heterozygous x 0/0 couple, over >= 10 such trios (TR_OPP, TR_RATE)">
 ##FILTER=<ID=PASS,Description="All filters passed">
+##FILTER=<ID=UnverifiedJunction,Description="DEL < 1000 bp whose carriers' clips continue across the deletion in <= 0.05 of cases (JUNC_VERIFIED; >= 10 clips over >= 3 carriers)">
 ##FORMAT=<ID=CN,Number=1,Type=Integer,Description="Integer copy number">
 ##FORMAT=<ID=FT,Number=1,Type=String,Description="WeakSupport: non-reference genotype >= 1000 bp with no discordant pair and a copy ratio that does not show the SV type (DEL RD > 0.75, > 0.62 from 10000 bp; DUP RD < 1.25; at a DUP site < 100000 bp with JUNC_FRAC >= 0.5: fewer than 2 discordant pairs, any copy ratio); read as missing by the trio tools">
 ##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype quality">
@@ -30,6 +31,9 @@
 ##INFO=<ID=GTR_DISC,Number=1,Type=Float,Description="Absolute discordance between nominating-sample count and re-genotyped carriers (only the 'fewer carriers than nominations' direction is flagged)">
 ##INFO=<ID=HWE_P,Number=1,Type=Float,Description="Founder Hardy-Weinberg exact p-value">
 ##INFO=<ID=JUNC_FRAC,Number=1,Type=Float,Description="Fraction of members with junction evidence (SOURCE BOTH or JUNCTION)">
+##INFO=<ID=JUNC_VCARRIERS,Number=1,Type=Integer,Description="Carriers with at least one verified clip">
+##INFO=<ID=JUNC_VCLIPS,Number=1,Type=Integer,Description="DEL < 1000 bp: split reads of the carriers whose clips were checked against the reference across the deletion">
+##INFO=<ID=JUNC_VERIFIED,Number=1,Type=Float,Description="Fraction of the JUNC_VCLIPS clips continuing on the reference across the deletion">
 ##INFO=<ID=NCARRIER,Number=1,Type=Integer,Description="Samples carrying the variant after re-genotyping">
 ##INFO=<ID=NMEMBERS,Number=1,Type=Integer,Description="Number of clustered per-sample calls">
 ##INFO=<ID=NS,Number=1,Type=Integer,Description="Samples with a genotype">

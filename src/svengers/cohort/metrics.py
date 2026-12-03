@@ -200,6 +200,12 @@ TRIO_DEFAULTS = {
     # weak_genotype)
     "weak_dup_junction_frac": 0.5, "weak_dup_junction_max_size": 100_000,
     "weak_dup_junction_min_pe": 2,
+    # UnverifiedJunction (svengers.genotype.clipverify): a DEL site < verify_max_size
+    # whose carriers' clips, pooled, continue across the deletion in <= verify_max_frac
+    # of cases (>= verify_min_clips clips over >= verify_min_carriers carriers measured);
+    # verify_max_frac 0 turns it off
+    "verify_max_frac": 0.05, "verify_max_size": 1000, "verify_min_clips": 10,
+    "verify_min_carriers": 3,
 }
 
 
@@ -280,6 +286,12 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
         ("DN_TRIO", "1", "Integer",
          f"Carrier children (trio GQ >= {t['trio_min_gq']}) whose parents are both 0/0 (autosomes)"),
         ("DN_FRAC", "1", "Float", "DN_TRIO over the carrier children of the trios"),
+        ("JUNC_VCLIPS", "1", "Integer",
+         f"DEL < {t['verify_max_size']} bp: split reads of the carriers whose clips were checked "
+         "against the reference across the deletion"),
+        ("JUNC_VERIFIED", "1", "Float",
+         "Fraction of the JUNC_VCLIPS clips continuing on the reference across the deletion"),
+        ("JUNC_VCARRIERS", "1", "Integer", "Carriers with at least one verified clip"),
         ("DN_NODEPTH", "1", "Integer",
          f"DN_TRIO children whose RD does not support the SV type (DEL RD > {t['denovo_rd_del']:g}, "
          f"DUP RD < {t['denovo_rd_dup']:g})"),
@@ -300,6 +312,10 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
         ("LowTransmission",
          f"Transmitted to < {t['low_transmission']:g} of the children of a heterozygous x 0/0 "
          f"couple, over >= {t['trio_min_opp']} such trios (TR_OPP, TR_RATE)"),
+        ("UnverifiedJunction",
+         f"DEL < {t['verify_max_size']} bp whose carriers' clips continue across the deletion in "
+         f"<= {t['verify_max_frac']:g} of cases (JUNC_VERIFIED; >= {t['verify_min_clips']} clips "
+         f"over >= {t['verify_min_carriers']} carriers)"),
         ("DeNovoExcess",
          f">= {t['denovo_excess_n']} carrier children with both parents 0/0 and no depth support, >= "
          f"{t['denovo_excess_frac']:g} of the carrier children (DN_NODEPTH)"),
@@ -332,7 +348,8 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
 
 
 _COUNT_KEYS = ("sites", "artifact", "ref_artifact", "high_carrier", "cn_discordant",
-               "common_ref", "chry_no_depth", "low_transmission", "denovo_excess", "pass")
+               "common_ref", "chry_no_depth", "low_transmission", "denovo_excess",
+               "unverified", "pass")
 # FORMAT text is rendered this many records at a time (a bounded buffer)
 _RENDER_ROWS = 64
 # genotype arrays per block and worker: ~13 bytes a sample and site with
@@ -355,7 +372,7 @@ def _block_columns(tables: list, i0: int, i1: int) -> dict:
 
     from .gtable import ALL_COLUMNS
 
-    names = ("nalt", "gq", "cn", "rd", "pe", "sr", "rq", "flags", "pl0", "pl1", "pl2")
+    names = ("nalt", "gq", "cn", "rd", "pe", "sr", "rq", "flags", "pl0", "pl1", "pl2", "srv")
     out = {k: np.empty((i1 - i0, len(tables)), dtype=ALL_COLUMNS[k][0]) for k in names}
     for k, t in enumerate(tables):
         for name, col in t.block(names, i0, i1).items():
@@ -574,9 +591,26 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                             and n_nodepth / n_car >= trio["denovo_excess_frac"]):
                         tags.append("DeNovoExcess")
 
+            if svtype == "DEL" and end - start < trio["verify_max_size"]:
+                car_srv = blk["srv"][j][col_nalt > 0]
+                measured = car_srv != 65535
+                n_meas = int(measured.sum())
+                if n_meas:
+                    clips = int(blk["sr"][j][col_nalt > 0][measured].astype(np.int64).sum())
+                    verified = int(car_srv[measured].astype(np.int64).sum())
+                    new.info["JUNC_VCLIPS"] = clips
+                    new.info["JUNC_VCARRIERS"] = int((car_srv[measured] > 0).sum())
+                    if clips:
+                        new.info["JUNC_VERIFIED"] = round(verified / clips, 4)
+                    if (trio["verify_max_frac"] > 0 and n_meas >= trio["verify_min_carriers"]
+                            and clips >= trio["verify_min_clips"]
+                            and verified <= trio["verify_max_frac"] * clips):
+                        tags.append("UnverifiedJunction")
+
             for tag in tags or ["PASS"]:
                 new.filter.add(tag)
             counts["artifact"] += "CohortArtifact" in tags
+            counts["unverified"] += "UnverifiedJunction" in tags
             counts["high_carrier"] += "HighCarrierFrac" in tags
             counts["cn_discordant"] += "CNDiscordant" in tags
             counts["common_ref"] += "CommonRef" in tags
@@ -786,11 +820,11 @@ def run_cohort_filter(
     logger.info(
         "cohort-filter: %d sites, %d PASS, %d CohortArtifact (%d from the reference), "
         "%d HighCarrierFrac, %d CNDiscordant, %d CommonRef, %d ChrYNoDepth, "
-        "%d LowTransmission, %d DeNovoExcess, %d samples",
+        "%d LowTransmission, %d DeNovoExcess, %d UnverifiedJunction, %d samples",
         counts["sites"], counts["pass"], counts["artifact"], counts["ref_artifact"],
         counts["high_carrier"],
         counts["cn_discordant"], counts["common_ref"], counts["chry_no_depth"],
-        counts["low_transmission"], counts["denovo_excess"],
+        counts["low_transmission"], counts["denovo_excess"], counts["unverified"],
         len(samples),
     )
     return counts

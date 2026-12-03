@@ -280,6 +280,10 @@ class GenotypeConfig:
     ref_kappa0: float = 30.0
     ref_pair_min_sigma: float = 5.0
     ref_pair_min_bp: int = 1000
+    # `genotype` counts the clips at a DEL site shorter than this that continue
+    # across the deletion (svengers.genotype.clipverify; table column srv), for
+    # cohort-filter's UnverifiedJunction. Needs reference.fasta; 0 turns it off.
+    clip_verify_max_size: int = 1000
     baf_overdispersion: float = 50.0  # beta-binomial concentration for BAF terms
     het_prior: float = 1e-4          # prior P(0/1) at a random locus
     hom_prior: float = 1e-6          # prior P(1/1)

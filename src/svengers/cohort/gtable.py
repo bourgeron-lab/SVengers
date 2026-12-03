@@ -24,6 +24,8 @@ flags     uint8    bit 0: genotyped (the TSV had a row), bit 1: own call
 pl0..pl2  uint8    phred likelihood of 0/0, 0/1, 1/1, flat prior (255: unknown
                    or impossible, as 0/1 on a haploid contig); optional (3.0):
                    tables written before have none, and read as all 255
+srv       uint16   of the sr clips, those continuing across the deletion
+                   (65535: not measured); optional (3.0), as pl
 ========  =======  =======================================================
 
 24 bytes per site (the text table: ~100). Metadata members (0-d arrays):
@@ -69,6 +71,7 @@ OPTIONAL_COLUMNS: dict[str, tuple[np.dtype, object]] = {
     "pl0": (np.dtype(np.uint8), 255),
     "pl1": (np.dtype(np.uint8), 255),
     "pl2": (np.dtype(np.uint8), 255),
+    "srv": (np.dtype(np.uint16), 65535),
 }
 ALL_COLUMNS = {**COLUMNS, **OPTIONAL_COLUMNS}
 FLAG_GENOTYPED = 1
@@ -150,6 +153,9 @@ class TableBuilder:
         if pl:
             for k, v in enumerate(str(pl).split(",")[:3]):
                 c[f"pl{k}"][i] = min(int(v), 255)
+        srv = row.get("srv")
+        if srv not in (None, ""):
+            c["srv"][i] = min(int(srv), 65534)
 
     def save(self, path: str | Path, sample: str, sites_digest: str, ploidy_x: int = -1) -> None:
         n_gt = int((self.cols["flags"] & FLAG_GENOTYPED).astype(bool).sum())
@@ -370,6 +376,7 @@ def tsv_to_table(tsv: str | Path, out: str | Path, site_idx: dict[str, int], n_s
         c_gq, c_cn, c_rd, c_pe, c_sr = col["gq"], col["cn"], col["rd"], col["pe"], col["sr"]
         c_rq = col.get("rq")
         c_pl = col.get("pl")
+        c_srv = col.get("srv")
         for line in fh:
             if not line.strip("\r\n"):
                 continue   # csv.DictReader skipped blank lines
@@ -395,5 +402,7 @@ def tsv_to_table(tsv: str | Path, out: str | Path, site_idx: dict[str, int], n_s
             if c_pl is not None and c_pl < len(f) and f[c_pl]:
                 for k, v in enumerate(f[c_pl].split(",")[:3]):
                     cols[f"pl{k}"][i] = min(int(v), 255)
+            if c_srv is not None and c_srv < len(f) and f[c_srv]:
+                cols["srv"][i] = min(int(f[c_srv]), 65534)
     save_table(out, cols, sample, sites_digest, int(flags.astype(bool).sum()))
     return sample
