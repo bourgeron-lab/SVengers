@@ -174,9 +174,16 @@ class ContigData:
 
 
 class Genotyper:
-    def __init__(self, config: GenotypeConfig, max_cn: int = 5):
+    def __init__(self, config: GenotypeConfig, max_cn: int = 5, site_background: bool = False):
+        """`site_background`: support is counted around a site for any genome (cohort
+        genotyper): the genotype likelihoods written for the cohort's per-site
+        priors (``call.gl``) use the fitted 0/0 background of such counts
+        (junction_rate_ref). GT, GQ and RQ keep the mismap term in every case: under
+        the random-locus priors the fitted background would call most carriers at a
+        site 0/0 (see GenotypeConfig)."""
         self.config = config
         self.max_cn = max_cn
+        self.site_background = site_background
 
     def _genotypes(self, ploidy: int) -> list[tuple[tuple[int, int], int]]:
         """(GT tuple, alt dosage) per genotype, with priors aligned."""
@@ -228,6 +235,7 @@ class Genotyper:
         # otherwise the depth term vetoes every junction-supported small event
         span = (b1 - b0) * data.bin_size
         dilution = min(1.0, call.size / span) if span else 1.0
+        bg_shift = 0.0   # site background minus mismap term, 0/0 only, for call.gl
         for i, (_gt, dosage) in enumerate(genotypes):
             if len(ratio):
                 expected = expected_ratio(dosage, call.svtype, data.ploidy)
@@ -242,7 +250,12 @@ class Genotyper:
                 # reference site are unlikely whatever the reference count)
                 if dosage == 0:
                     rate = self.config.mismap_rate * data.mean_depth
-                    alpha = self.config.junction_overdispersion_ref
+                    alpha = self.config.mismap_overdispersion
+                    if self.site_background:
+                        per_unit, alpha0 = self.config.background_params(call.size)
+                        if per_unit is not None:
+                            bg_shift = (_nb_loglik(support, per_unit * haploid_cov, alpha0)
+                                        - _nb_loglik(support, rate, alpha))
                 else:
                     per_unit, alpha = self.config.junction_params(call.size, dosage)
                     rate = per_unit * haploid_cov
@@ -257,7 +270,10 @@ class Genotyper:
         # parents look like confirmed de novo
         lik = logp - self._priors(data.ploidy)
         lik -= lik.max()
-        call.gl = tuple(float(x) for x in lik)
+        gl = lik.copy()
+        gl[0] += bg_shift
+        gl -= gl.max()
+        call.gl = tuple(float(x) for x in gl)
         p_flat = np.exp(lik)
         p_flat /= p_flat.sum()
         call.rq = int(min(99, -10 * np.log10(max(1 - p_flat[0], 1e-10))))

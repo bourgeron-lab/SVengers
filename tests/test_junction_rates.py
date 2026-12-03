@@ -8,7 +8,7 @@ from svengers.genotype.likelihood import ContigData, Genotyper
 from svengers.variants import CNVCall
 
 LEGACY = dict(junction_size_edges=(), junction_rate_het=(0.12,), junction_rate_hom=(0.24,),
-              junction_overdispersion=0.75)
+              junction_overdispersion=0.75, junction_rate_ref=())
 
 
 def test_params_by_size_class_and_dosage():
@@ -32,7 +32,7 @@ def test_config_validation_and_toml(tmp_path):
                        junction_rate_hom=(1, 1, 1), junction_overdispersion=0.5)
     cfg = tmp_path / "c.toml"
     cfg.write_text("[genotype]\njunction_size_edges = []\njunction_rate_het = [0.12]\n"
-                   "junction_rate_hom = [0.24]\njunction_overdispersion = 0.75\n")
+                   "junction_rate_hom = [0.24]\njunction_overdispersion = 0.75\njunction_rate_ref = []\n")
     g = load_config(cfg).genotype
     assert g.junction_size_edges == () and g.junction_rate_het == (0.12,)
     assert g.junction_params(500, 2) == (0.24, 0.75)

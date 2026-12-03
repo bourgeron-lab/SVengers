@@ -169,7 +169,11 @@ class BreakpointConfig:
 class GenotypeConfig:
     """Unified genotype likelihood."""
 
+    # 0/0 junction term of the genotype: mismap_rate x mean depth expected, NB
+    # overdispersion mismap_overdispersion (2.8). The likelihoods written for the
+    # cohort's per-site priors use junction_rate_ref below instead.
     mismap_rate: float = 0.005       # P(supporting read | no variant)
+    mismap_overdispersion: float = 0.75
     # Expected junction support (PE + SR + CG) of a carrier, per unit of haploid
     # coverage, by event size class and genotype (3.0, design A0, decision D-A7).
     # Size classes are bounded by `junction_size_edges` (bp): < 150, 150-300,
@@ -198,11 +202,36 @@ class GenotypeConfig:
     # sizes once the call itself is required), so a parent with no read at a
     # small site keeps a low RQ.
     junction_overdispersion: float | tuple[float, ...] = (2.77, 1.08, 0.77, 0.79, 4.64)
-    # overdispersion of the 0/0 term (mismap_rate x depth expected): kept at the
-    # 2.8 value. The carriers' heavy tails must not make a handful of reads look
-    # like noise at a reference site; the 155 null sites of the HG002 fit are
-    # too few to fit it (A0 recalibrates the carrier side only).
-    junction_overdispersion_ref: float = 0.75
+    # Junction support of a non-carrier at a site, per unit of haploid coverage
+    # by size class, and its overdispersion (one alpha per class, or one
+    # number): the 0/0 term of the genotype likelihoods the cohort genotyper
+    # writes (PL, for cohort-filter's per-site Hardy-Weinberg priors, runs of >=
+    # 50 genomes). Empty: the mismap term (2.8). Not for GT/GQ/RQ: under the
+    # random-locus het prior (1e-4, 9.2 nats) a 500 bp het with 12 reads at 40x
+    # leads by 4.4 nats only (14 reads: 5.8) and would come out 0/0. On HG002 at
+    # real cohort sites every setting tried lies on one trade-off curve (carriers
+    # found / PASS-site non-carriers called carrier: mismap term 7,001 / 482,
+    # this background with het prior 0.1 6,198 / 170): the background does not
+    # separate better, it makes the likelihoods honest, which the per-site EM
+    # needs (with the mismap term non-carriers' stray reads lean carrier and the
+    # frequency runs away).
+    # Fitted 2026-12-03 on HG002 (41x) at the 35,144 dataset_paper PASS deletion
+    # sites inside the GIAB benchmark regions with no HG002 event within 1 kb,
+    # support counted as the cohort genotyper counts it, NB maximum likelihood
+    # per class: 4+ reads at 8-19 % of them. 2.8's mismap_rate x depth expected
+    # 0.01 per unit, 6-10x too few: on dataset_paper half of the non-carriers
+    # with 2+ stray reads leaned carrier on their own likelihoods, and only the
+    # 1e-4 het prior kept them 0/0 (trios and per-site priors, review C.2,
+    # 2026-12-03). The 24,496 sites failing the cohort filters are another
+    # population (0.22-0.49 per unit, 4+ reads at 23-75 %: clip clusters
+    # everyone has) and are left out: fitted together, their tail made a
+    # well-supported carrier look like noise. Counting only clips that stack
+    # within a few bp was tried and rejected: it halves the background but also
+    # a carrier's count (its clips scatter too: microhomology, repeats), does
+    # not separate carriers better at PASS sites (AUC 0.81 vs 0.82 at 150-300
+    # bp), and lost carriers when forced on HG002 (accuracy 0.49 -> 0.36).
+    junction_rate_ref: tuple[float, ...] = (0.068, 0.085, 0.100, 0.067, 0.061)
+    junction_overdispersion_ref: float | tuple[float, ...] = (0.58, 0.42, 0.36, 1.56, 1.79)
     # Reference-allele channel (store schema 0.8, design A1, 2.3): where the
     # store has ref/span and ref/gap and a breakpoint can be placed, a
     # beta-binomial on alt / (alt + ref), per channel (reads: SR + CG against
@@ -285,6 +314,12 @@ class GenotypeConfig:
             )
         if list(self.junction_size_edges) != sorted(self.junction_size_edges):
             raise ValueError("[genotype] junction_size_edges must be increasing")
+        alpha0 = self.junction_overdispersion_ref
+        if self.junction_rate_ref and len(self.junction_rate_ref) != n:
+            raise ValueError(f"[genotype] junction_rate_ref needs {n} values (one per size class "
+                             "of junction_size_edges), or none for mismap_rate x depth")
+        if self.junction_rate_ref and not isinstance(alpha0, (int, float)) and len(alpha0) != n:
+            raise ValueError(f"[genotype] junction_overdispersion_ref needs {n} values or one")
         m = len(self.ref_size_edges) + 1
         for name in ("ref_rho_reads", "ref_kappa_reads", "ref_eps2_reads", "ref_rho_pairs",
                      "ref_kappa_pairs", "ref_eps2_pairs"):
@@ -301,6 +336,16 @@ class GenotypeConfig:
         rate = (self.junction_rate_hom if dosage >= 2 else self.junction_rate_het)[k]
         alpha = self.junction_overdispersion
         return float(rate), float(alpha if isinstance(alpha, (int, float)) else alpha[k])
+
+    def background_params(self, size: int) -> tuple[float | None, float]:
+        """(expected support of a non-carrier at a site per unit of haploid coverage,
+        or None for mismap_rate x mean depth; NB overdispersion) for `size` bp."""
+        k = bisect.bisect_right(self.junction_size_edges, size)
+        if not self.junction_rate_ref:
+            return None, float(self.mismap_overdispersion)
+        alpha = self.junction_overdispersion_ref
+        return (float(self.junction_rate_ref[k]),
+                float(alpha if isinstance(alpha, (int, float)) else alpha[k]))
 
     def ref_params(self, size: int, channel: str) -> tuple[float, float, float]:
         """(rho, kappa, eps2) of the beta-binomial for `channel` ("reads" or "pairs")."""

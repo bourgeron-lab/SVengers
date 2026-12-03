@@ -58,7 +58,7 @@ class StoreGenotyper:
         self.config = config
         self.original_baf = not (config.genotype.rewritten_baf if rewritten_baf is None
                                  else rewritten_baf)
-        self.genotyper = Genotyper(config.genotype, config.segment.max_cn)
+        self.genotyper = Genotyper(config.genotype, config.segment.max_cn, site_background=True)
         self.mean_depth = float(store.meta["mean_depth"])
         self.coverage = float(store.meta.get("coverage", self.mean_depth))
         self.ploidy: dict[str, int] = {
