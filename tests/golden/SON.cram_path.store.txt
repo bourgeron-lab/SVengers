@@ -2,6 +2,7 @@
  "aneuploidies": null,
  "baf_source": null,
  "bin_size": 100,
+ "clip_rate": 1.8,
  "complete": true,
  "coverage": 30,
  "depth_allmq_min_mapq": 0,

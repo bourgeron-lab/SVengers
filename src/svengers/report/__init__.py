@@ -41,7 +41,7 @@ from ..clingen import ClinGen, region_points
 from ..export import DENOVO_RANK, majority_inheritance, qc_row, write_family_export
 from ..karyotype import aneuploid_sex_chromosomes, is_anomaly
 from ..ped import Pedigree
-from ..qc import WAVE_WARN
+from ..qc import CLIP_RATE_WARN, WAVE_WARN
 from ..vcfout import span as vcf_span
 from ..vcfout import spec_coords
 from .assets import _CSS, _EVENTS_CSS, _EVENTS_JS
@@ -347,23 +347,29 @@ def generate_report(
     # ---- family workspaces
     # ---- per-sample wave QC (evidence-store meta, absent on old stores)
     wave_scores: dict[str, float | None] = {}
+    clip_rates: dict[str, float | None] = {}   # junction density (qc.clip_rate)
     wave_by_contig: dict[str, dict] = {}
     pons: Counter = Counter()
     for s in samples:
         store_path = run_dir / "samples" / s / f"{s}.evidence.zarr"
         wave_scores[s] = None
+        clip_rates[s] = None
         if store_path.exists():
             try:
                 from ..extract.store import EvidenceStore
+                from ..qc import store_clip_rate
 
-                meta = EvidenceStore(store_path).meta
+                store = EvidenceStore(store_path)
+                meta = store.meta
                 if meta.get("pon"):
                     pons[meta["pon"]] += 1
                 wave_scores[s] = meta.get("wave_score")
+                clip_rates[s] = store_clip_rate(store)
                 wave_by_contig[s] = meta.get("wave_by_contig") or {}
             except Exception:  # report survives a broken/foreign store
                 pass
     n_wavy = sum(1 for v in wave_scores.values() if v is not None and v >= WAVE_WARN)
+    n_dense = sum(1 for v in clip_rates.values() if v is not None and v >= CLIP_RATE_WARN)
     family_sections = []
     if pedigree is not None:
         fam_of = {i.sample_id: i.family_id for i in pedigree.individuals.values()}
@@ -568,6 +574,7 @@ workspace : <code>families/{html.escape(fid)}/</code>{_events_link(fid, len(memb
         sample_info = {
             s_: {
                 "wave_score": wave_scores.get(s_),
+                "clip_rate": clip_rates.get(s_),
                 "pass_sites_carried": int(n_pass_carrier[col[s_]]),
                 "carrier_excess": sample_stats[s_]["carrier_excess"],
                 "denovo_candidates": dn_counts.get(s_),
@@ -613,7 +620,10 @@ workspace : <code>families/{html.escape(fid)}/</code>{_events_link(fid, len(memb
               else f"{st['carrier_excess']:.2f}"),
              ("—" if wave_scores[s] is None else
               f"{wave_scores[s]:.3f} ⚠" if wave_scores[s] >= WAVE_WARN
-              else f"{wave_scores[s]:.3f}")]
+              else f"{wave_scores[s]:.3f}"),
+             ("—" if clip_rates.get(s) is None else
+              f"{clip_rates[s]:.0f} ⚠" if clip_rates[s] >= CLIP_RATE_WARN
+              else f"{clip_rates[s]:.0f}")]
             for s, st in sample_stats.items()
         ),
         key=lambda r: r[0],
@@ -660,6 +670,7 @@ répertoire : <code>{html.escape(str(run_dir))}</code></p>
 <span class=kpi><b>{n_artifact}</b>artefacts cohorte</span>
 <span class=kpi><b>{len(rare)}</b>sites rares (≤2 porteurs)</span>
 <span class=kpi><b>{n_wavy}</b>échantillons wavy (score ≥ {WAVE_WARN})</span>
+<span class=kpi><b>{n_dense}</b>échantillons denses en jonctions (≥ {CLIP_RATE_WARN:.0f} clips/Mb/x)</span>
 <span class=kpi><b>{n_mosaic_samples if mosaic_by_sample else "—"}</b>échantillons avec mosaïque chromosomique</span>
 <span class=kpi><b>{len(overloaded)}</b>échantillons surchargés (≥{CARRIER_EXCESS_WARN}x la médiane de porteurs PASS)</span>
 <span class=kpi><b>{len(dn_outliers)}</b>enfants outliers de novo (&gt;{dn_cut:.0f})</span>
@@ -716,7 +727,7 @@ impact puis taille.</p>
 <p>Le score de wave mesure les oscillations mégabase de couverture survivant à la
 correction GC (artefact de librairie) ; au-delà de {WAVE_WARN}, les calls depth-only
 de l'échantillon sont à considérer avec prudence.</p>
-{_table(["échantillon", "génotypés", "porteur", "GQ médian", "% porteurs GQ<20", "charge porteurs", "wave"], sample_rows)}
+{_table(["échantillon", "génotypés", "porteur", "GQ médian", "% porteurs GQ<20", "charge porteurs", "wave", "clips/Mb/x"], sample_rows)}
 
 </body></html>"""
 

@@ -92,7 +92,8 @@ def test_family_export_rows(tmp_path):
         return ([("GENE1", "ENSG1")], [("GENE2", "ENSG2")]) if start < 2000 else ([], [])
 
     info = {"kid": {"pass_sites_carried": 19626, "carrier_excess": 5.47, "denovo_candidates": 460,
-                    "flags": ["carrier_load", "denovo_outlier"]}}
+                    "flags": ["carrier_load", "denovo_outlier"], "clip_rate": 3145.3},
+            "dad": {"clip_rate": 138.0}}
     n = _write_all_family_events(tmp_path, {"F1": samples}, samples, sites, nalt, gq, cn,
                                  lambda *a: "GENE1", impact, inh,
                                  sample_qc={"kid": ["charge 5.5×", "de novo 460"]},
@@ -115,7 +116,8 @@ def test_family_export_rows(tmp_path):
     assert (rows["s2"]["INH_kid"], rows["s2"]["DNQ_kid"]) == ("paternal", "")
     assert r["inheritance"] == "kid:denovo" and r["genes"] == "GENE1"
     qc = {q["sample"]: q for q in _rows(fam / "F1.svengers.qc.tsv")}
-    assert qc["kid"]["flags"] == "carrier_load;denovo_outlier;wavy"
+    assert qc["kid"]["flags"] == "carrier_load;denovo_outlier;wavy;junction_dense"
+    assert (qc["kid"]["clip_rate"], qc["dad"]["clip_rate"], qc["mum"]["clip_rate"]) == ("3145", "138", "")
     assert qc["kid"]["pass_sites_carried"] == "19626" and qc["dad"]["flags"] == ""
     meta = json.loads((fam / "F1.svengers.json").read_text())
     assert meta["schema_version"] == SCHEMA_VERSION and meta["members"] == samples

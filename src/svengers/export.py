@@ -49,7 +49,7 @@ ROW_COLUMNS = [
 ]
 MEMBER_PREFIXES = ("GT", "CN", "GQ", "INH", "DNQ", "OWN", "SQ", "SRC", "PRECISE")
 QC_COLUMNS = [
-    "sample", "wave_score", "pass_sites_carried", "carrier_excess", "denovo_candidates",
+    "sample", "wave_score", "clip_rate", "pass_sites_carried", "carrier_excess", "denovo_candidates",
     "karyotype", "flags", "flags_text",
 ]
 
@@ -261,13 +261,14 @@ def read_family_meta(fam_dir: str | Path, fid: str) -> dict:
 
 def qc_row(sample: str, info: dict, flags_text: list[str]) -> dict:
     """One member row of ``<FID>.svengers.qc.tsv``; ``info``: wave_score,
-    pass_sites_carried, carrier_excess, denovo_candidates, karyotype, flags
+    clip_rate, pass_sites_carried, carrier_excess, denovo_candidates, karyotype, flags
     (codes)."""
     def num(v, fmt):
         return "" if v is None else format(v, fmt)
     return {
         "sample": sample,
         "wave_score": num(info.get("wave_score"), ".3f"),
+        "clip_rate": num(info.get("clip_rate"), ".0f"),
         "pass_sites_carried": num(info.get("pass_sites_carried"), "d"),
         "carrier_excess": num(info.get("carrier_excess"), ".2f"),
         "denovo_candidates": num(info.get("denovo_candidates"), "d"),

@@ -10,7 +10,7 @@ import numpy as np
 
 from ..export import qc_row, write_family_export
 from ..karyotype import aneuploid_sex_chromosomes
-from ..qc import WAVE_WARN
+from ..qc import CLIP_RATE_WARN, WAVE_WARN
 from .assets import _EVENTS_CSS, _EVENTS_JS
 from .collapse import _reannotate, collapse_events
 from .denovo import denovo_alerts
@@ -373,6 +373,10 @@ def _write_all_family_events(
                 if w is not None and w >= WAVE_WARN:
                     codes.append("wavy")
                     text.append(f"wave {w:.3f}")
+                c = info.get("clip_rate")
+                if c is not None and c >= CLIP_RATE_WARN:
+                    codes.append("junction_dense")
+                    text.append(f"jonctions {c:.0f} clips/Mb/x")
                 if big[m] >= BIG_CNV_WARN:
                     codes.append("big_cnv")
                     text.append(f"grands CNV {big[m]}")

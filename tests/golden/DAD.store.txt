@@ -2,6 +2,7 @@
  "aneuploidies": null,
  "baf_source": "vaf-bedgraph",
  "bin_size": 1000,
+ "clip_rate": 1.1,
  "complete": true,
  "coverage": 30,
  "depth_allmq_min_mapq": 0,
