@@ -534,6 +534,21 @@ def cohort_filter(
         True, "--hwe-priors/--no-hwe-priors",
         help="Re-weigh GT/GQ with per-site Hardy-Weinberg priors at the site's EM allele frequency (tables with genotype likelihoods); off: the per-sample genotypes as they are",
     ),
+    verify_max_frac: float = typer.Option(
+        0.05, help="UnverifiedJunction: flag a DEL site when at most this fraction of its carriers' clips continue across the deletion (0 disables; tables with the srv column)"
+    ),
+    verify_max_size: int = typer.Option(
+        1000, help="UnverifiedJunction: DEL sites shorter than this only (from 1 kb pairs and depth carry real sites)"
+    ),
+    verify_min_clips: int = typer.Option(
+        10, help="UnverifiedJunction: minimum clips pooled over the carriers"
+    ),
+    verify_max_spread: int = typer.Option(
+        50, help="UnverifiedJunction: not at sites whose calls' breakpoints spread more than this (bp; INFO SPREAD)"
+    ),
+    verify_min_precise: float = typer.Option(
+        0.5, help="UnverifiedJunction: not at sites with fewer precise calls than this fraction (INFO PRECISE_FRAC)"
+    ),
 ) -> None:
     """Assemble genotype tables into a cohort VCF with AF/HWE/artifact metrics.
     With a --pedigree, the trios flag LowTransmission and DeNovoExcess sites."""
@@ -563,6 +578,9 @@ def cohort_filter(
             "denovo_excess_n": denovo_excess_n if denovo_excess_n > 0 else 10**9,
             "denovo_excess_frac": denovo_excess_frac,
             "denovo_rd_del": denovo_rd_del, "denovo_rd_dup": denovo_rd_dup,
+            "verify_max_frac": verify_max_frac, "verify_max_size": verify_max_size,
+            "verify_min_clips": verify_min_clips, "verify_max_spread": verify_max_spread,
+            "verify_min_precise": verify_min_precise,
         },
         jobs=resolve_jobs(jobs), mmap=mmap, hwe_priors=hwe_priors,
     )
@@ -571,8 +589,8 @@ def cohort_filter(
         f"({counts['ref_artifact']} from the reference), "
         f"{counts['high_carrier']} HighCarrierFrac, {counts['cn_discordant']} CNDiscordant, "
         f"{counts['common_ref']} CommonRef, {counts['chry_no_depth']} ChrYNoDepth, "
-        f"{counts['low_transmission']} LowTransmission, {counts['denovo_excess']} DeNovoExcess "
-        f"-> {out}"
+        f"{counts['low_transmission']} LowTransmission, {counts['denovo_excess']} DeNovoExcess, "
+        f"{counts['unverified']} UnverifiedJunction -> {out}"
     )
 
 
