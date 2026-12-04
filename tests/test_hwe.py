@@ -3,7 +3,7 @@
 import numpy as np
 
 from svengers.cohort.genotyper import pl_string
-from svengers.cohort.hwe import site_em
+from svengers.cohort.hwe import site_em, site_fixed
 
 
 def _pl(rows):
@@ -60,15 +60,26 @@ def test_pl_string():
     assert pl_string((-4.60517, 0.0)) == "20,255,0"      # haploid: 0/1 impossible
 
 
-def test_cohort_filter_applies_site_priors(tmp_path):
-    """60 genomes at one autosomal deletion all the others carry (f ~ 0.5): a genome
-    whose table says 0/0 but whose likelihoods lean to it by 2 phred only becomes
-    0/1 in the cohort VCF, and EM_AF is written; under 50 genomes nothing moves."""
+def test_fixed_frequency():
+    """At a reference cohort's f: a common site makes a hesitant genome a carrier,
+    a rare one keeps it 0/0; the own call and missing genomes as in site_em."""
+    pl = _pl([[0, 2, 40], [60, 0, 40], [255, 255, 255], [0, 20, 40]])
+    nalt = np.array([0, 1, -1, 0], np.int8)
+    own = np.array([False, False, False, True])
+    common, gq_c = site_fixed(pl, nalt, np.zeros(4, bool), own, 0.5)
+    rare, gq_r = site_fixed(pl, nalt, np.zeros(4, bool), own, 0.001)
+    assert common[0] == 1 and rare[0] == 0
+    assert common[1] == rare[1] == 1 and common[2] == rare[2] == -1
+    assert rare[3] in (1, 2)                           # own call: best non-reference
+    assert gq_c[0] < 40 and gq_r[0] > 0
+    assert site_fixed(_pl([[255, 255, 255]]), np.array([0], np.int8), np.array([False]),
+                      np.array([False]), 0.3) is None
 
+
+def _site_vcf(tmp_path):
     import pysam
 
-    from svengers.cohort.gtable import SiteList, TableBuilder
-    from svengers.cohort.metrics import run_cohort_filter
+    from svengers.cohort.gtable import SiteList
     from svengers.vcfout import add_coords_line, sv_record
 
     header = pysam.VariantHeader()
@@ -84,33 +95,96 @@ def test_cohort_filter_applies_site_priors(tmp_path):
         rec.info["NSAMPLES"] = 30
         out.write(rec)
     pysam.tabix_index(str(sites), preset="vcf", force=True)
-    digest = SiteList(sites, ids=False).digest
+    return sites, SiteList(sites, ids=False).digest
 
-    def tables(n):
-        paths = []
-        for k in range(n):
-            gt, pl = "0/1", "60,0,40"
-            if k == 0:
-                gt, pl = "0/0", "0,2,40"          # leans to 0/0 by 2 phred: GQ 38 by the prior
-            row = {"site_id": "site1", "contig": "chr1", "start": 100_000, "end": 102_000,
-                   "svtype": "DEL", "sample": f"S{k:03d}", "gt": gt, "gq": 38, "cn": 2,
-                   "cnq": 0.9, "rd": 1.0, "pe": 0, "sr": 0, "cig": 0, "baf_n": 0,
-                   "baf_dev": "", "own": 0, "rq": 2, "pl": pl}
-            tb = TableBuilder(1)
-            tb.set_row(0, row)
-            p = tmp_path / f"S{k:03d}.gt.npz"
-            tb.save(p, f"S{k:03d}", digest)
-            paths.append(p)
-        return paths
 
-    def first_gt(vcf):
-        with pysam.VariantFile(str(vcf)) as v:
-            rec = next(iter(v))
-            return rec.samples["S000"]["GT"], rec.info.get("EM_AF")
+def _tables(tmp_path, digest, n):
+    """n genomes 0/1 at site1, except S000: 0/0 by 2 phred only."""
+    from svengers.cohort.gtable import TableBuilder
 
-    gt, af = first_gt(tmp_path / "c.vcf.gz") if run_cohort_filter(
-        sites, tables(60), tmp_path / "c.vcf.gz") else (None, None)
-    assert gt == (0, 1) and 0.4 < af < 0.6
-    gt, af = first_gt(tmp_path / "s.vcf.gz") if run_cohort_filter(
-        sites, tables(20)[:20], tmp_path / "s.vcf.gz") else (None, None)
-    assert gt == (0, 0) and af is None
+    paths = []
+    for k in range(n):
+        gt, pl = "0/1", "60,0,40"
+        if k == 0:
+            gt, pl = "0/0", "0,2,40"          # leans to 0/0 by 2 phred: GQ 38 by the prior
+        row = {"site_id": "site1", "contig": "chr1", "start": 100_000, "end": 102_000,
+               "svtype": "DEL", "sample": f"S{k:03d}", "gt": gt, "gq": 38, "cn": 2,
+               "cnq": 0.9, "rd": 1.0, "pe": 0, "sr": 0, "cig": 0, "baf_n": 0,
+               "baf_dev": "", "own": 0, "rq": 2, "pl": pl}
+        tb = TableBuilder(1)
+        tb.set_row(0, row)
+        p = tmp_path / f"S{k:03d}.gt.npz"
+        tb.save(p, f"S{k:03d}", digest)
+        paths.append(p)
+    return paths
+
+
+def _first(vcf):
+    import pysam
+
+    with pysam.VariantFile(str(vcf)) as v:
+        rec = next(iter(v))
+        return rec.samples["S000"]["GT"], rec.info.get("EM_AF"), rec.info.get("PRIOR_AF")
+
+
+def test_cohort_filter_applies_site_priors(tmp_path):
+    """60 genomes at one autosomal deletion all the others carry (f ~ 0.5): a genome
+    whose table says 0/0 but whose likelihoods lean to it by 2 phred only becomes
+    0/1 in the cohort VCF, and EM_AF is written; under 50 genomes nothing moves."""
+    from svengers.cohort.metrics import run_cohort_filter
+
+    sites, digest = _site_vcf(tmp_path)
+    run_cohort_filter(sites, _tables(tmp_path, digest, 60), tmp_path / "c.vcf.gz")
+    gt, af, prior = _first(tmp_path / "c.vcf.gz")
+    assert gt == (0, 1) and 0.4 < af < 0.6 and prior is None
+    run_cohort_filter(sites, _tables(tmp_path, digest, 20), tmp_path / "s.vcf.gz")
+    gt, af, prior = _first(tmp_path / "s.vcf.gz")
+    assert gt == (0, 0) and af is None and prior is None
+
+
+def test_family_run_takes_reference_frequency(tmp_path):
+    """A trio-sized run with --known-sites: priors at the reference site's
+    (AC + 1/2) / (AN + 1), INFO PRIOR_AF. A rare reference site keeps the hesitant
+    genome 0/0, a site the reference lacks or --no-hwe-priors leaves it alone."""
+    import pysam
+
+    from svengers.cohort.metrics import run_cohort_filter
+    from svengers.vcfout import add_coords_line, sv_record
+
+    sites, digest = _site_vcf(tmp_path)
+    paths = _tables(tmp_path, digest, 3)
+
+    def reference(name, start, ac, an=2000):
+        header = pysam.VariantHeader()
+        header.contigs.add("chr1", length=5_000_000)
+        header.add_line('##ALT=<ID=DEL,Description="DEL">')
+        add_coords_line(header)
+        for key, num, typ in (("SVTYPE", "1", "String"), ("SVLEN", "1", "Integer"),
+                              ("END", "1", "Integer"), ("AC", "A", "Integer"),
+                              ("AN", "1", "Integer"), ("AF", "A", "Float"),
+                              ("NS", "1", "Integer"), ("NCARRIER", "1", "Integer")):
+            header.info.add(key, num, typ, key)
+        path = tmp_path / f"{name}.vcf.gz"
+        with pysam.VariantFile(str(path), "wz", header=header) as out:
+            rec = sv_record(out, "chr1", start, start + 2_000, "DEL", "ref1")
+            rec.info["AC"], rec.info["AN"], rec.info["AF"] = (ac,), an, (ac / an,)
+            rec.info["NS"], rec.info["NCARRIER"] = an // 2, ac
+            out.write(rec)
+        pysam.tabix_index(str(path), preset="vcf", force=True)
+        return path
+
+    common = reference("common", 100_050, 1000)
+    counts = run_cohort_filter(sites, paths, tmp_path / "f.vcf.gz", known_sites=common)
+    gt, af, prior = _first(tmp_path / "f.vcf.gz")
+    assert gt == (0, 1) and af is None and abs(prior - 1000.5 / 2001) < 1e-5
+    assert counts["ref_priors"] == 1
+
+    run_cohort_filter(sites, paths, tmp_path / "r.vcf.gz", known_sites=reference("rare", 100_050, 1))
+    assert _first(tmp_path / "r.vcf.gz")[0] == (0, 0)
+
+    run_cohort_filter(sites, paths, tmp_path / "m.vcf.gz", known_sites=reference("elsewhere", 400_000, 800))
+    gt, af, prior = _first(tmp_path / "m.vcf.gz")
+    assert gt == (0, 0) and prior is None
+
+    counts = run_cohort_filter(sites, paths, tmp_path / "o.vcf.gz", known_sites=common, hwe_priors=False)
+    assert _first(tmp_path / "o.vcf.gz")[0] == (0, 0) and counts["ref_priors"] == 0

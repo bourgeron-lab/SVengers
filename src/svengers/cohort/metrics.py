@@ -127,6 +127,8 @@ class _KnownSites:
         self.min_ro = min_ro
         self._contigs = set(self.vcf.header.contigs)
         self._spec = spec_coords(self.vcf.header)
+        # undeclared INFO keys raise in pysam: a reference without AC/AN gives no priors
+        self._has_count = {"AC", "AN"} <= set(self.vcf.header.info.keys())
 
     def lookup(self, contig: str, start: int, stop: int, svtype: str):
         if contig not in self._contigs:
@@ -153,8 +155,11 @@ class _KnownSites:
         af = af[0] if isinstance(af, tuple) else af
         ns = int(best.info.get("NS", 0))
         ncar = int(best.info.get("NCARRIER", 0))
+        ac = best.info.get("AC", (0,)) if self._has_count else 0
         return {
             "af": float(af),
+            "ac": int(ac[0] if isinstance(ac, tuple) else ac),
+            "an": int(best.info.get("AN", 0)) if self._has_count else 0,
             "carrier_frac": ncar / ns if ns else 0.0,
             # ';' separates INFO fields: joining on it would truncate REF_FILTER
             # to its first value and leak the others as undeclared INFO keys
@@ -279,6 +284,10 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
         ("EM_AF", "1", "Float",
          "Alt-allele frequency the per-site genotype priors used (EM over the genotype "
          "likelihoods of every sample; GT/GQ are posteriors at Hardy-Weinberg priors)"),
+        ("PRIOR_AF", "1", "Float",
+         "Alt-allele frequency of the genotype priors, from the matching --known-sites site "
+         "((AC + 1/2) / (AN + 1); runs too small for EM_AF; GT/GQ are posteriors at "
+         "Hardy-Weinberg priors)"),
         ("CARRIER_FRAC", "1", "Float", "Fraction of genotyped samples carrying the variant"),
         ("CN_DISC", "1", "Float",
          "Fraction of carriers whose copy number contradicts SVTYPE (DUP with CN<=1, DEL with CN>=3)"),
@@ -357,7 +366,7 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
 
 _COUNT_KEYS = ("sites", "artifact", "ref_artifact", "high_carrier", "cn_discordant",
                "common_ref", "chry_no_depth", "low_transmission", "denovo_excess",
-               "unverified", "pass")
+               "unverified", "ref_priors", "pass")
 # FORMAT text is rendered this many records at a time (a bounded buffer)
 _RENDER_ROWS = 64
 # genotype arrays per block and worker: ~13 bytes a sample and site with
@@ -417,7 +426,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
 
     from .fmtcols import FT_MISSING, FT_PASS, FT_WEAK, BlockFormatter
     from .gtable import FLAG_OWN
-    from .hwe import site_em
+    from .hwe import site_em, site_fixed
 
     i0, i1, part = task
     sh = _SHARED
@@ -437,8 +446,10 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     )
     known = _KnownSites(sh["known_sites"]) if sh["known_sites"] else None
     # per-site priors need a cohort to estimate f from: in a family run the EM
-    # follows its few genomes (one carrier in a trio is f = 1/3)
+    # follows its few genomes (one carrier in a trio is f = 1/3), so f is the
+    # reference cohort's where --known-sites has the site
     hwe_priors = sh.get("hwe_priors", True) and len(samples) >= sh.get("hwe_min_samples", 50)
+    ref_priors = sh.get("hwe_priors", True) and not hwe_priors and known is not None
     counts = dict.fromkeys(_COUNT_KEYS, 0)
     n_rec = i1 - i0
     blk = _block_columns(sh["tables"], i0, i1)
@@ -465,6 +476,18 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             svtype = rec.info.get("SVTYPE", "")
             sex_contig = rec.contig in SEX_CONTIGS
             ploidy = np.where(male, 1, 2) if sex_contig else np.full(len(samples), 2)
+            hit = known.lookup(rec.contig, start, end, svtype) if known is not None else None
+            if ref_priors and hit is not None and hit["an"] > 0:
+                # Hardy-Weinberg priors at the reference cohort's frequency,
+                # estimated as site_em does: never 0 or 1
+                prior_af = (hit["ac"] + 0.5) / (hit["an"] + 1.0)
+                pl = np.stack([blk["pl0"][j], blk["pl1"][j], blk["pl2"][j]], axis=1)
+                fx = site_fixed(pl, b_nalt[j], ploidy == 1,
+                                (blk["flags"][j] & FLAG_OWN).astype(bool), prior_af)
+                if fx is not None:
+                    b_nalt[j], b_gq[j] = fx
+                    new.info["PRIOR_AF"] = round(prior_af, 6)
+                    counts["ref_priors"] += 1
             if hwe_priors:
                 # per-site priors: Hardy-Weinberg at the site's EM allele frequency
                 pl = np.stack([blk["pl0"][j], blk["pl1"][j], blk["pl2"][j]], axis=1)
@@ -558,19 +581,17 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                 if support.mean() < 0.5 or end - start < CHRY_MIN_SIZE:
                     tags.append("ChrYNoDepth")
 
-            if known is not None:
-                hit = known.lookup(rec.contig, start, end, svtype)
-                if hit is not None:
-                    new.info["REF_AF"] = round(hit["af"], 6)
-                    new.info["REF_CARRIER_FRAC"] = round(hit["carrier_frac"], 4)
-                    new.info["REF_FILTER"] = hit["filter"]
-                    if hit["carrier_frac"] >= known_common_frac:
-                        tags.append("CommonRef")
-                    if (known_artifacts and af > artifact_af and "CohortArtifact" not in tags
-                            and "CohortArtifact" in hit["filter"].split("|")):
-                        tags.append("CohortArtifact")
-                        new.info["REF_ARTIFACT"] = True
-                        counts["ref_artifact"] += 1
+            if hit is not None:
+                new.info["REF_AF"] = round(hit["af"], 6)
+                new.info["REF_CARRIER_FRAC"] = round(hit["carrier_frac"], 4)
+                new.info["REF_FILTER"] = hit["filter"]
+                if hit["carrier_frac"] >= known_common_frac:
+                    tags.append("CommonRef")
+                if (known_artifacts and af > artifact_af and "CohortArtifact" not in tags
+                        and "CohortArtifact" in hit["filter"].split("|")):
+                    tags.append("CohortArtifact")
+                    new.info["REF_ARTIFACT"] = True
+                    counts["ref_artifact"] += 1
 
             if len(tc) and not sex_contig:
                 gc, gf, gm = col_nalt[tc], col_nalt[tf], col_nalt[tm]
@@ -710,8 +731,10 @@ def run_cohort_filter(
     the site's EM allele frequency (svengers.cohort.hwe; tables with genotype
     likelihoods only) when the run has at least ``hwe_min_samples`` samples
     (in a family run the estimate follows its few genomes: in the golden trio
-    it turned the father's and the mother's correct genotypes wrong); off, or
-    in a smaller run, the per-sample genotypes are taken as they are."""
+    it turned the father's and the mother's correct genotypes wrong). A
+    smaller run takes the frequency of the matching ``known_sites`` site
+    instead (INFO PRIOR_AF). Off, at a site the reference lacks, or in a
+    small run without ``known_sites``: the per-sample genotypes as they are."""
     import shutil
     import tempfile
 
@@ -837,11 +860,12 @@ def run_cohort_filter(
     logger.info(
         "cohort-filter: %d sites, %d PASS, %d CohortArtifact (%d from the reference), "
         "%d HighCarrierFrac, %d CNDiscordant, %d CommonRef, %d ChrYNoDepth, "
-        "%d LowTransmission, %d DeNovoExcess, %d UnverifiedJunction, %d samples",
+        "%d LowTransmission, %d DeNovoExcess, %d UnverifiedJunction, %d samples, "
+        "%d sites genotyped at reference-cohort priors",
         counts["sites"], counts["pass"], counts["artifact"], counts["ref_artifact"],
         counts["high_carrier"],
         counts["cn_discordant"], counts["common_ref"], counts["chry_no_depth"],
         counts["low_transmission"], counts["denovo_excess"], counts["unverified"],
-        len(samples),
+        len(samples), counts["ref_priors"],
     )
     return counts

@@ -16,12 +16,13 @@ errors were 1/1 called 0/1 (review C.2, 2026-12-02). Here, per site:
   nominated the site keeps its best non-reference genotype, as before.
 
 RQ (reference quality, flat prior) is untouched: the de novo tests read it.
-Only in runs of at least 50 genomes (cohort-filter ``hwe_min_samples``): in a
-trio the EM follows its three genomes (one carrier is f = 1/3) and turned
-correct genotypes wrong in the golden family; a family run would need the
-frequency of a reference cohort (``--known-sites`` REF_AF), not done yet.
-Genomes without likelihoods (tables written before 3.0) keep their genotype
-and do not enter the estimate.
+The EM runs only in runs of at least 50 genomes (cohort-filter
+``hwe_min_samples``): in a trio it follows its three genomes (one carrier is
+f = 1/3) and turned correct genotypes wrong in the golden family. A smaller
+run takes f from the matching site of a reference cohort (``--known-sites``:
+(AC + 1/2) / (AN + 1) there, ``site_fixed``); a site the reference lacks keeps
+its per-sample genotypes. Genomes without likelihoods (tables written before
+3.0) keep their genotype and do not enter the estimate.
 """
 
 from __future__ import annotations
@@ -43,9 +44,7 @@ def site_em(pl: np.ndarray, nalt: np.ndarray, haploid: np.ndarray, own: np.ndarr
     usable = (nalt >= 0) & (pl[:, 0] < UNKNOWN)
     if not usable.any():
         return None
-    lik = np.where(pl[usable] >= UNKNOWN, 0.0, 10.0 ** (-pl[usable].astype(np.float64) / 10.0))
-    hap = haploid[usable]
-    lik[hap, 1] = 0.0                              # no 0/1 on a haploid contig
+    lik, hap = _likelihoods(pl[usable], haploid[usable])
     ploidy = np.where(hap, 1, 2)
     dose0 = np.where(hap, (nalt[usable] > 0).astype(float), nalt[usable].astype(float))
     alleles = float(ploidy.sum())
@@ -58,10 +57,34 @@ def site_em(pl: np.ndarray, nalt: np.ndarray, haploid: np.ndarray, own: np.ndarr
             f = f_new
             break
         f = f_new
-    post = _posterior(lik, hap, f)
+    out_nalt, out_gq = _call(nalt, usable, own, _posterior(lik, hap, f))
+    return out_nalt, out_gq, float(f)
+
+
+def site_fixed(pl: np.ndarray, nalt: np.ndarray, haploid: np.ndarray, own: np.ndarray,
+               f: float) -> tuple[np.ndarray, np.ndarray] | None:
+    """Re-genotype one site at Hardy-Weinberg priors of a given alt-allele
+    frequency ``f`` (0 < f < 1; a reference cohort's): arguments and result as
+    ``site_em``, without the frequency."""
+    usable = (nalt >= 0) & (pl[:, 0] < UNKNOWN)
+    if not usable.any():
+        return None
+    lik, hap = _likelihoods(pl[usable], haploid[usable])
+    return _call(nalt, usable, own, _posterior(lik, hap, f))
+
+
+def _likelihoods(pl: np.ndarray, hap: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    lik = np.where(pl >= UNKNOWN, 0.0, 10.0 ** (-pl.astype(np.float64) / 10.0))
+    lik[hap, 1] = 0.0                              # no 0/1 on a haploid contig
+    return lik, hap
+
+
+def _call(nalt: np.ndarray, usable: np.ndarray, own: np.ndarray,
+          post: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """GT and GQ from the posteriors of the usable genomes; a genome whose own
+    call nominated the site keeps its best non-reference genotype."""
     best = post.argmax(axis=1)
     p_best = post[np.arange(len(post)), best]
-    # own call: the best non-reference genotype, its confidence among those
     own_u = own[usable]
     forced = own_u & (best == 0)
     if forced.any():
@@ -75,7 +98,7 @@ def site_em(pl: np.ndarray, nalt: np.ndarray, haploid: np.ndarray, own: np.ndarr
     out_nalt, out_gq = nalt.copy(), np.zeros(len(nalt), dtype=np.int8)
     out_nalt[usable] = best.astype(np.int8)
     out_gq[usable] = gq
-    return out_nalt, out_gq, float(f)
+    return out_nalt, out_gq
 
 
 def _posterior(lik: np.ndarray, hap: np.ndarray, f: float) -> np.ndarray:
