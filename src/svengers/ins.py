@@ -60,8 +60,10 @@ SPAN_PAD = 20           # reference reads counted over [a - SPAN_PAD, b + SPAN_P
 AF_KEEP = 0.15          # candidates below this allele fraction are not written
 AF_MIN = 0.25           # PASS from this allele fraction (InsLowAF below)
 MEASURE_TOL = 10        # forced genotyping: left clips this close to the site
-# genotype: clipped reads ~ Binomial(clipped + 2 x spanning, p) with p by genotype
-P_NOISE, P_HET, P_HOM = 0.03, 0.30, 0.85
+# genotype: clipped reads ~ BetaBinomial(clipped + 2 x spanning, p, overdispersion RHO) with p by genotype.
+# HG002 true insertions: AF median 0.44 at 0/1 (quartiles 0.33-0.72), 0.85 at 1/1 (0.57-1.0); these values
+# give the best genotype concordance (0.73; binomial 0.30/0.85: 0.70) and GQs that are not overconfident
+P_NOISE, P_HET, P_HOM, RHO = 0.03, 0.50, 0.95, 0.10
 
 _POW = 4 ** np.arange(KM - 1, -1, -1, dtype=np.int64)
 
@@ -289,11 +291,15 @@ def measure(ev: ContigEvidence, pos: int) -> dict:
 
 def genotype(ev: dict) -> tuple[str, int, int, float]:
     """(GT, GQ, RQ, AF) of one sample at an insertion: clipped reads n out of n + 2 x spanning reads,
-    binomial with p = P_NOISE / P_HET / P_HOM (flat prior). GQ: phred of the other genotypes'
-    posterior; RQ: phred confidence in 0/0 (a parent's 0/0 in the de novo check)."""
+    beta-binomial with mean P_NOISE / P_HET / P_HOM and overdispersion RHO (flat prior). GQ: phred of
+    the other genotypes' posterior; RQ: phred confidence in 0/0 (a parent's 0/0 in the de novo check)."""
+    from scipy.special import betaln
+
     n = ev["n_l"] + ev["n_r"]
     m = 2.0 * ev["span"]
-    ll = np.array([n * np.log(p) + m * np.log(1 - p) for p in (P_NOISE, P_HET, P_HOM)])
+    k = (1 - RHO) / RHO
+    ll = np.array([betaln(n + p * k, m + (1 - p) * k) - betaln(p * k, (1 - p) * k)
+                   for p in (P_NOISE, P_HET, P_HOM)])
     post = np.exp(ll - ll.max())
     post /= post.sum()
     g = int(np.argmax(post))
