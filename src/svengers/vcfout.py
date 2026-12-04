@@ -122,11 +122,19 @@ def span(rec: pysam.VariantRecord, spec: bool = True) -> tuple[int, int]:
     return rec.start, max(rec.stop - 1, rec.start + 1)
 
 
-def sv_record(out, contig: str, start: int, end: int, svtype: str, rec_id: str | None = None):
+def sv_record(out, contig: str, start: int, end: int, svtype: str, rec_id: str | None = None,
+              svlen: int = 0):
     """New symbolic record for the internal span ``[start, end)``, with SVTYPE
     and SVLEN set (``out``: a VariantFile or VariantHeader). An event at the
-    very contig start has no padding base: it is written from base 1."""
+    very contig start has no padding base: it is written from base 1. An
+    insertion is a point (its bases come before ``start``): END = POS and
+    SVLEN = ``svlen``, the inserted length."""
     start = max(start, 1)
+    if svtype == "INS":
+        rec = out.new_record(contig=contig, start=start - 1, stop=start, alleles=("N", "<INS>"), id=rec_id)
+        rec.info["SVTYPE"] = svtype
+        rec.info["SVLEN"] = svlen
+        return rec
     end = max(end, start + 1)
     rec = out.new_record(
         contig=contig, start=start - 1, stop=end, alleles=("N", f"<{svtype}>"), id=rec_id,

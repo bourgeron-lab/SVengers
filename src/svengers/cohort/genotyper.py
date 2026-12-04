@@ -319,6 +319,34 @@ class InvGenotyper:
 
 
 
+class InsGenotyper:
+    """Insertion sites: the sample's clips and reference reads at the site (svengers.ins.measure),
+    genotyped by ins.genotype. A sample whose own passing call nominated the site and comes out
+    0/0 reports 0/1."""
+
+    def __init__(self, store: EvidenceStore):
+        self.store = store
+        self._contig = None
+        self._ev = None
+
+    def row(self, site_id: str, contig: str, start: int, end: int, own: bool = False) -> dict:
+        from .. import ins
+
+        if contig != self._contig:
+            self._ev = ins.ContigEvidence(self.store, contig)
+            self._contig = contig
+        ev = ins.measure(self._ev, start)
+        gt, gq, rq, _af = ins.genotype(ev)
+        if gt == "0/0" and own:
+            gt = "0/1"
+        return {
+            "site_id": site_id, "contig": contig, "start": start, "end": end,
+            "svtype": "INS", "sample": self.store.sample,
+            "gt": gt, "gq": gq, "cn": -1, "cnq": "", "rd": "",
+            "pe": 0, "sr": ev["n_l"] + ev["n_r"], "cig": 0,
+            "baf_n": 0, "baf_dev": "", "own": int(own), "rq": rq,
+        }
+
 
 def read_own_sites(members: str | Path, sample: str) -> set[str]:
     """Site IDs nominated by ``sample``'s own passing calls, from the
@@ -384,9 +412,13 @@ def run_genotype(
             writer = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
             writer.writeheader()
         spec = spec_coords(sites.header)
-        inv_gtr = None
+        inv_gtr = ins_gtr = None
         for i, rec in enumerate(sites):
-            if rec.info["SVTYPE"] == "INV":
+            if rec.info["SVTYPE"] == "INS":
+                if ins_gtr is None:
+                    ins_gtr = InsGenotyper(store)
+                row = ins_gtr.row(rec.id, rec.contig, *span(rec, spec), own=rec.id in own)
+            elif rec.info["SVTYPE"] == "INV":
                 if inv_gtr is None:
                     inv_gtr = InvGenotyper(store, config)
                 row = inv_gtr.row(rec.id, rec.contig, *span(rec, spec), own=rec.id in own,

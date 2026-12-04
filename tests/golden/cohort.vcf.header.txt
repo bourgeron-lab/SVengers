@@ -1,5 +1,6 @@
 ##ALT=<ID=DEL,Description="Deletion">
 ##ALT=<ID=DUP,Description="Duplication">
+##ALT=<ID=INS,Description="Insertion">
 ##ALT=<ID=INV,Description="Inversion">
 ##FILTER=<ID=CNDiscordant,Description="Copy number of >= 0.5 of the carriers contradicts the SV type">
 ##FILTER=<ID=ChrYNoDepth,Description="chrY outside the PARs: shorter than one depth bin, or the copy number of fewer than half of the carriers supports the SV type (junction-only call in the Y repeats)">

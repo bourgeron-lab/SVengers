@@ -254,6 +254,14 @@ def run_filter(
         inv_calls = invmod.scan_sample(store, config.reference.fasta, annot=annotator)
     counts["inv"] = len(inv_calls)
     counts["inv_pass"] = sum(1 for v in inv_calls if not v.filters)
+    # insertions, from the store (clip pileups and their sequences, svengers.ins): likewise
+    ins_calls = []
+    if cf.call_insertions and config.reference.fasta:
+        from .. import ins as insmod
+
+        ins_calls = insmod.scan_sample(store, config.reference.fasta)
+    counts["ins"] = len(ins_calls)
+    counts["ins_pass"] = sum(1 for v in ins_calls if not v.filters)
 
     # pass 2: re-read the input and write the annotated records in order
     with pysam.VariantFile(str(vcf_in)) as vcf:
@@ -263,24 +271,33 @@ def run_filter(
                 header.info.add(name, number, vtype, desc)
         if inv_calls:
             invmod.add_header(header)
+        if ins_calls:
+            insmod.add_header(header)
         sample = list(header.samples)[0]
         rid = {c: k for k, c in enumerate(header.contigs)}
-        inv_calls = sorted((v for v in inv_calls if v.contig in rid), key=lambda v: (rid[v.contig], v.start))
-        inv_next = 0
+        # store calls, in order: (contig rank, VCF POS, kind, number, call)
+        extra = sorted(
+            [(rid[v.contig], max(v.start, 1), 0, k, v) for k, v in enumerate(
+                sorted((v for v in inv_calls if v.contig in rid), key=lambda v: (rid[v.contig], v.start)))]
+            + [(rid[v.contig], max(v.pos, 1), 1, k, v) for k, v in enumerate(
+                sorted((v for v in ins_calls if v.contig in rid), key=lambda v: (rid[v.contig], v.pos)))],
+            key=lambda t: t[:4])
+        extra_next = 0
 
         out_path = str(vcf_out)
         mode = "wz" if out_path.endswith(".gz") else "w"
         with pysam.VariantFile(out_path, mode, header=header) as out:
-            def flush_inv(upto) -> None:
-                nonlocal inv_next
-                while inv_next < len(inv_calls) and (
-                        upto is None or (rid[inv_calls[inv_next].contig], inv_calls[inv_next].start) < upto):
-                    out.write(invmod.new_record(out, inv_calls[inv_next], sample, f"svengers_INV_{inv_next}"))
-                    inv_next += 1
+            def flush_extra(upto) -> None:
+                nonlocal extra_next
+                while extra_next < len(extra) and (upto is None or extra[extra_next][:2] < upto):
+                    _, _, kind, k, v = extra[extra_next]
+                    out.write(invmod.new_record(out, v, sample, f"svengers_INV_{k}") if kind == 0
+                              else insmod.new_record(out, v, sample, f"svengers_INS_{k}"))
+                    extra_next += 1
 
             for i, rec in enumerate(vcf):
-                if inv_calls:
-                    flush_inv((rid[rec.contig], rec.pos))
+                if extra:
+                    flush_extra((rid[rec.contig], rec.pos))
                 counts["total"] += 1
                 feats = feats_all[i]
                 tags, all_tags = tags_all[i]
@@ -338,8 +355,8 @@ def run_filter(
                         [rec.id, rec.contig, *spans[i], svtypes[i]]
                         + [f"{feats[name]:.6g}" for name in FEATURES]
                     )
-            if inv_calls:
-                flush_inv(None)
+            if extra:
+                flush_extra(None)
     if feat_fh is not None:
         feat_fh.close()
     if mode == "wz":
@@ -350,6 +367,7 @@ def run_filter(
     logger.info(
         "filter: %(total)d calls, %(pass)d PASS, %(hard_filtered)d hard-filtered, "
         "%(low_sq)d LowSQ, %(sq_override)d large-event SQ overrides, "
-        "%(nonref_gt)d PASS 0/0 genotypes set non-reference; %(inv)d inversions, %(inv_pass)d PASS", counts,
+        "%(nonref_gt)d PASS 0/0 genotypes set non-reference; %(inv)d inversions, %(inv_pass)d PASS; "
+        "%(ins)d insertions, %(ins_pass)d PASS", counts,
     )
     return counts
