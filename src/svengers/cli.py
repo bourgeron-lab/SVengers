@@ -543,6 +543,12 @@ def cohort_filter(
     verify_min_clips: int = typer.Option(
         10, help="UnverifiedJunction: minimum clips pooled over the carriers"
     ),
+    verify_max_spread: int = typer.Option(
+        50, help="UnverifiedJunction: not at sites whose calls' breakpoints spread more than this (bp; INFO SPREAD)"
+    ),
+    verify_min_precise: float = typer.Option(
+        0.5, help="UnverifiedJunction: not at sites with fewer precise calls than this fraction (INFO PRECISE_FRAC)"
+    ),
 ) -> None:
     """Assemble genotype tables into a cohort VCF with AF/HWE/artifact metrics.
     With a --pedigree, the trios flag LowTransmission and DeNovoExcess sites."""
@@ -573,7 +579,8 @@ def cohort_filter(
             "denovo_excess_frac": denovo_excess_frac,
             "denovo_rd_del": denovo_rd_del, "denovo_rd_dup": denovo_rd_dup,
             "verify_max_frac": verify_max_frac, "verify_max_size": verify_max_size,
-            "verify_min_clips": verify_min_clips,
+            "verify_min_clips": verify_min_clips, "verify_max_spread": verify_max_spread,
+            "verify_min_precise": verify_min_precise,
         },
         jobs=resolve_jobs(jobs), mmap=mmap, hwe_priors=hwe_priors,
     )
