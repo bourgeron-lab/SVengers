@@ -39,6 +39,7 @@
 ##INFO=<ID=NS,Number=1,Type=Integer,Description="Samples with a genotype">
 ##INFO=<ID=NSAMPLES,Number=1,Type=Integer,Description="Number of distinct carrier samples">
 ##INFO=<ID=PRECISE_FRAC,Number=1,Type=Float,Description="Fraction of members with precise breakpoints">
+##INFO=<ID=PRIOR_AF,Number=1,Type=Float,Description="Alt-allele frequency of the genotype priors, from the matching --known-sites site ((AC + 1/2) / (AN + 1); runs too small for EM_AF; GT/GQ are posteriors at Hardy-Weinberg priors)">
 ##INFO=<ID=REF_AF,Number=1,Type=Float,Description="Allele frequency of the matching site in the reference cohort (--known-sites)">
 ##INFO=<ID=REF_ARTIFACT,Number=0,Type=Flag,Description="CohortArtifact taken from the matching reference site (common site, --known-sites)">
 ##INFO=<ID=REF_CARRIER_FRAC,Number=1,Type=Float,Description="Carrier fraction of the matching site in the reference cohort">

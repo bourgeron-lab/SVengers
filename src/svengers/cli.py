@@ -495,7 +495,7 @@ def cohort_filter(
         0.5, help="CNDiscordant: fraction of carriers whose re-genotyped CN contradicts the SV type"
     ),
     known_sites: Optional[Path] = typer.Option(
-        None, help="Reference cohort VCF (e.g. a large `cohort-filter` output): annotates REF_AF/REF_CARRIER_FRAC and flags CommonRef"
+        None, help="Reference cohort VCF (e.g. a large `cohort-filter` output): annotates REF_AF/REF_CARRIER_FRAC and flags CommonRef; in a family run, the genotype priors' frequency (--hwe-priors)"
     ),
     known_common_frac: float = typer.Option(
         0.5, help="CommonRef: reference-cohort carrier fraction at or above which the site is flagged"
@@ -532,7 +532,7 @@ def cohort_filter(
     ),
     hwe_priors: bool = typer.Option(
         True, "--hwe-priors/--no-hwe-priors",
-        help="Re-weigh GT/GQ with per-site Hardy-Weinberg priors at the site's EM allele frequency (tables with genotype likelihoods); off: the per-sample genotypes as they are",
+        help="Re-weigh GT/GQ with per-site Hardy-Weinberg priors at the site's EM allele frequency (tables with genotype likelihoods); below 50 samples, at the frequency of the matching --known-sites site instead (INFO PRIOR_AF); off: the per-sample genotypes as they are",
     ),
     verify_max_frac: float = typer.Option(
         0.05, help="UnverifiedJunction: flag a DEL site when at most this fraction of its carriers' clips continue across the deletion (0 disables; tables with the srv column)"
@@ -590,7 +590,7 @@ def cohort_filter(
         f"{counts['high_carrier']} HighCarrierFrac, {counts['cn_discordant']} CNDiscordant, "
         f"{counts['common_ref']} CommonRef, {counts['chry_no_depth']} ChrYNoDepth, "
         f"{counts['low_transmission']} LowTransmission, {counts['denovo_excess']} DeNovoExcess, "
-        f"{counts['unverified']} UnverifiedJunction -> {out}"
+        f"{counts['unverified']} UnverifiedJunction; {counts['ref_priors']} sites at reference-cohort priors -> {out}"
     )
 
 
