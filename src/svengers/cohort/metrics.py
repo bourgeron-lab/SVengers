@@ -203,9 +203,15 @@ TRIO_DEFAULTS = {
     # UnverifiedJunction (svengers.genotype.clipverify): a DEL site < verify_max_size
     # whose carriers' clips, pooled, continue across the deletion in <= verify_max_frac
     # of cases (>= verify_min_clips clips over >= verify_min_carriers carriers measured);
-    # verify_max_frac 0 turns it off
+    # verify_max_frac 0 turns it off. Not where the site's own breakpoints are uncertain
+    # (the check places clips at the site's size, +-15 bp): breakpoint spread among its
+    # calls > verify_max_spread, fewer than verify_min_precise of them precise, a
+    # rescued site (RESCUE), or no clip verified at all. On dataset_paper such sites
+    # were real (HG002 carrier rate over cohort carrier fraction 0.22, against 0.026 for
+    # the sites still flagged); their clips agree on a deletion size of their own, a
+    # median 63 bp off the site's at the sites HG002 carries
     "verify_max_frac": 0.05, "verify_max_size": 1000, "verify_min_clips": 10,
-    "verify_min_carriers": 3,
+    "verify_min_carriers": 3, "verify_max_spread": 50, "verify_min_precise": 0.5,
 }
 
 
@@ -315,7 +321,9 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
         ("UnverifiedJunction",
          f"DEL < {t['verify_max_size']} bp whose carriers' clips continue across the deletion in "
          f"<= {t['verify_max_frac']:g} of cases (JUNC_VERIFIED; >= {t['verify_min_clips']} clips "
-         f"over >= {t['verify_min_carriers']} carriers)"),
+         f"over >= {t['verify_min_carriers']} carriers; not where no clip verified, nor at sites "
+         f"with breakpoint SPREAD > {t['verify_max_spread']}, PRECISE_FRAC < "
+         f"{t['verify_min_precise']:g} or RESCUE)"),
         ("DeNovoExcess",
          f">= {t['denovo_excess_n']} carrier children with both parents 0/0 and no depth support, >= "
          f"{t['denovo_excess_frac']:g} of the carrier children (DN_NODEPTH)"),
@@ -442,6 +450,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     with pysam.VariantFile(str(sh["sites_vcf"])) as sites:
         spec = spec_coords(sites.header)
         has_junc_frac = "JUNC_FRAC" in sites.header.info   # sites merged before v2.2: absent
+        site_keys = {k for k in ("SPREAD", "PRECISE_FRAC", "RESCUE") if k in sites.header.info}
         offset = int(offsets[i0]) if offsets is not None and n_rec else None
         for j, rec in enumerate(_site_records(sites, offset, i0, n_rec)):
             counts["sites"] += 1
@@ -602,7 +611,15 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                     new.info["JUNC_VCARRIERS"] = int((car_srv[measured] > 0).sum())
                     if clips:
                         new.info["JUNC_VERIFIED"] = round(verified / clips, 4)
-                    if (trio["verify_max_frac"] > 0 and n_meas >= trio["verify_min_carriers"]
+                    uncertain = (
+                        verified == 0
+                        or ("SPREAD" in site_keys
+                            and int(rec.info.get("SPREAD", 0)) > trio["verify_max_spread"])
+                        or ("PRECISE_FRAC" in site_keys
+                            and float(rec.info.get("PRECISE_FRAC", 1.0)) < trio["verify_min_precise"])
+                        or ("RESCUE" in site_keys and rec.info.get("RESCUE")))
+                    if (trio["verify_max_frac"] > 0 and not uncertain
+                            and n_meas >= trio["verify_min_carriers"]
                             and clips >= trio["verify_min_clips"]
                             and verified <= trio["verify_max_frac"] * clips):
                         tags.append("UnverifiedJunction")

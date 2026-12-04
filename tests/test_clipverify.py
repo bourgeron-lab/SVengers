@@ -109,9 +109,10 @@ def test_table_column_round_trip_and_older_tables(tmp_path):
 
 
 def test_cohort_filter_flags_unverified_small_deletions(tmp_path):
-    """Ten genomes, four carriers at each DEL site: 500 bp whose clips never verify
-    -> UnverifiedJunction; 500 bp with half of them verified, 2 kb whose clips never
-    verify, and 500 bp from tables without the column -> not flagged."""
+    """Ten genomes, four carriers at each DEL site, 10 clips each. 500 bp with 1 of 40
+    clips verified -> UnverifiedJunction. Not flagged: half verified; none verified (the
+    site's size is likely off); a site whose breakpoints are uncertain (SPREAD > 50,
+    PRECISE_FRAC < 0.5, RESCUE); 2 kb; tables without the column."""
     import pysam
 
     from svengers.cohort.gtable import SiteList, TableBuilder
@@ -123,25 +124,36 @@ def test_cohort_filter_flags_unverified_small_deletions(tmp_path):
     header.add_line('##ALT=<ID=DEL,Description="DEL">')
     add_coords_line(header)
     for key, num, typ in (("SVTYPE", "1", "String"), ("SVLEN", "1", "Integer"),
-                          ("END", "1", "Integer"), ("NSAMPLES", "1", "Integer")):
+                          ("END", "1", "Integer"), ("NSAMPLES", "1", "Integer"),
+                          ("SPREAD", "1", "Integer"), ("PRECISE_FRAC", "1", "Float"),
+                          ("RESCUE", "1", "String")):
         header.info.add(key, num, typ, key)
-    spec = [("bad", 100_000, 100_500, 0), ("good", 200_000, 200_500, 5),
-            ("large", 300_000, 302_000, 0), ("old", 400_000, 400_500, None)]
+    # id, size, verified clips of the first carrier / of the other three, site INFO
+    spec = [("bad", 500, (1, 0), {}), ("good", 500, (5, 5), {}), ("zero", 500, (0, 0), {}),
+            ("spread", 500, (1, 0), {"SPREAD": 80}),
+            ("imprecise", 500, (1, 0), {"PRECISE_FRAC": 0.2}),
+            ("rescued", 500, (1, 0), {"RESCUE": "RECURRENT"}),
+            ("large", 2000, (0, 0), {}), ("old", 500, None, {})]
     sites = tmp_path / "sites.vcf.gz"
     with pysam.VariantFile(str(sites), "wz", header=header) as out:
-        for sid, s, e, _ in spec:
-            rec = sv_record(out, "chr1", s, e, "DEL", sid)
+        for k, (sid, size, _, info) in enumerate(spec):
+            s = 100_000 * (k + 1)
+            rec = sv_record(out, "chr1", s, s + size, "DEL", sid)
             rec.info["NSAMPLES"] = 4
+            rec.info["SPREAD"] = info.get("SPREAD", 0)
+            rec.info["PRECISE_FRAC"] = info.get("PRECISE_FRAC", 1.0)
+            if "RESCUE" in info:
+                rec.info["RESCUE"] = info["RESCUE"]
             out.write(rec)
     pysam.tabix_index(str(sites), preset="vcf", force=True)
     digest = SiteList(sites, ids=False).digest
     paths = []
     for k in range(10):
         tb = TableBuilder(len(spec))
-        for i, (sid, _s, _e, srv) in enumerate(spec):
+        for i, (sid, _size, srv, _info) in enumerate(spec):
             carrier = k < 4
-            tb.set_row(i, _row(f"S{k}", sid, "0/1" if carrier else "0/0", 10 if carrier else 1,
-                               "" if srv is None else (srv if carrier else 0)))
+            v = "" if srv is None else ((srv[0] if k == 0 else srv[1]) if carrier else 0)
+            tb.set_row(i, _row(f"S{k}", sid, "0/1" if carrier else "0/0", 10 if carrier else 1, v))
         p = tmp_path / f"S{k}.gt.npz"
         tb.save(p, f"S{k}", digest)
         paths.append(p)
@@ -149,12 +161,13 @@ def test_cohort_filter_flags_unverified_small_deletions(tmp_path):
     with pysam.VariantFile(str(tmp_path / "c.vcf.gz")) as v:
         recs = {r.id: r for r in v}
     assert list(recs["bad"].filter.keys()) == ["UnverifiedJunction"]
-    assert recs["bad"].info["JUNC_VCLIPS"] == 40 and recs["bad"].info["JUNC_VERIFIED"] == 0
+    assert recs["bad"].info["JUNC_VCLIPS"] == 40 and abs(recs["bad"].info["JUNC_VERIFIED"] - 0.025) < 1e-6
+    assert recs["bad"].info["JUNC_VCARRIERS"] == 1
     assert recs["good"].info["JUNC_VERIFIED"] == 0.5 and recs["good"].info["JUNC_VCARRIERS"] == 4
-    assert "UnverifiedJunction" not in recs["good"].filter.keys()
-    assert "UnverifiedJunction" not in recs["large"].filter.keys()
+    assert recs["zero"].info["JUNC_VERIFIED"] == 0
+    for sid in ("good", "zero", "spread", "imprecise", "rescued", "large", "old"):
+        assert "UnverifiedJunction" not in recs[sid].filter.keys(), sid
     assert "JUNC_VCLIPS" not in recs["large"].info
-    assert "UnverifiedJunction" not in recs["old"].filter.keys()
     assert counts["unverified"] == 1
     # off
     counts = run_cohort_filter(sites, paths, tmp_path / "off.vcf.gz", hwe_priors=False,
