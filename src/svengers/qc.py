@@ -124,3 +124,39 @@ def backfill_wave(path, force: bool = False) -> tuple[float | None, bool]:
         wave_backfilled=True,
     )
     return score, True
+
+
+# Junction density: soft clips the scan stored per Mb of autosome per 1x of
+# coverage. Junction-dense libraries (normal depth, about five times the usual
+# chimeric reads) take the memory and time of `call`. dataset_paper (2,670
+# genomes, re-call of 2026-12-02): median 138, p95 431, p99 570; the five
+# genomes `call` exceeded 24 GB on were the top five (3,145-4,011, 31-32 GB at
+# their peak), the next one 1,354 (11 GB); SLURM's memory peak follows the rate
+# (Spearman 0.87), not coverage (0.02).
+CLIP_RATE_WARN = 1000.0
+_AUTOSOMES = frozenset([f"chr{i}" for i in range(1, 23)] + [str(i) for i in range(1, 23)])
+
+
+def clip_rate(root) -> float | None:
+    """Clips per Mb of autosome per 1x coverage of an evidence store (a zarr
+    group), from the lengths of its arrays: nothing is read. None without
+    coverage or autosomes with clip arrays (bedgraph-only calls)."""
+    attrs = dict(root.attrs)
+    cov = attrs.get("coverage") or attrs.get("mean_depth")
+    if not cov or "bin_size" not in attrs:
+        return None
+    n, mb = 0, 0.0
+    for name in _AUTOSOMES & set(root.group_keys()):
+        g = root[name]
+        if "sr" not in g or "depth_raw" not in g:
+            continue
+        n += int(g["sr"]["pos"].shape[0])
+        mb += g["depth_raw"].shape[0] * int(attrs["bin_size"]) / 1e6
+    return n / mb / float(cov) if mb else None
+
+
+def store_clip_rate(store) -> float | None:
+    """The rate a call recorded (``clip_rate``), or the same measured from the
+    arrays of a store called before it was recorded."""
+    v = store.meta.get("clip_rate")
+    return float(v) if v is not None else clip_rate(store.root)

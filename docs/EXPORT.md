@@ -106,11 +106,12 @@ CG, RD, CNQ, model version) are in the Parquet file.
 |---|---|---|
 | `sample` | string | |
 | `wave_score` | float | coverage waviness (≥ 0.128: `wavy` flag) |
+| `clip_rate` | float | junction density: soft clips per Mb of autosome per 1× coverage (median ~140; ≥ 1,000: `junction_dense` flag); empty without an evidence store |
 | `pass_sites_carried` | int | PASS cohort sites the sample carries |
 | `carrier_excess` | float | the same divided by the cohort median |
 | `denovo_candidates` | int | PASS de novo candidates (children) |
 | `karyotype` | string | `XX`, `XY`, `XXY`, ... or `?` |
-| `flags` | list | `carrier_load` (≥ 5× the cohort median), `denovo_outlier` (de novo candidates above the cohort cutoff: left out of the report's tables), `karyotype` (atypical), `wavy`, `big_cnv` (≥ 3 PASS events ≥ 1 Mb), `mosaic` (mosaic segments), `subthreshold_masked` (too many sub-threshold rows: masked) |
+| `flags` | list | `carrier_load` (≥ 5× the cohort median), `denovo_outlier` (de novo candidates above the cohort cutoff: left out of the report's tables), `karyotype` (atypical), `wavy`, `junction_dense`, `big_cnv` (≥ 3 PASS events ≥ 1 Mb), `mosaic` (mosaic segments), `subthreshold_masked` (too many sub-threshold rows: masked) |
 | `flags_text` | text | the same as shown on the page (French) |
 
 ## `<FID>.svengers.parquet`

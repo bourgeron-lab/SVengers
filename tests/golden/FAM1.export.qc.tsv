@@ -1,4 +1,4 @@
-sample	wave_score	pass_sites_carried	carrier_excess	denovo_candidates	karyotype	flags	flags_text
-DAD		3	1				
-MUM		3	1				
-SON		5	1.67	1			
+sample	wave_score	clip_rate	pass_sites_carried	carrier_excess	denovo_candidates	karyotype	flags	flags_text
+DAD		1	3	1				
+MUM		1	3	1				
+SON		2	5	1.67	1			

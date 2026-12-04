@@ -414,7 +414,7 @@ def run_call(
     #      wave_score (QC alerts, sub-threshold tier, row bounds) is calibrated
     #      on it. With a PoN the corrected depth is scored too (wave_score_pon):
     #      on PMS a founder panel took the median from 0.088 to 0.020.
-    from .qc import sample_wave_score
+    from .qc import CLIP_RATE_WARN, clip_rate, sample_wave_score
 
     wave_score, wave_by_contig = sample_wave_score(ratio, mask, bin_size)
     if wave_score is not None:
@@ -522,7 +522,14 @@ def run_call(
     else:
         # read-start counts per bin -> coverage = counts * readlen / bin_size
         coverage = mean_depth * (insert.read_length or 150.0) / bin_size
+    # junction density (qc.clip_rate): every clip is in the store by now
     writer.set_meta(coverage=coverage)
+    rate = clip_rate(writer.root)
+    writer.set_meta(clip_rate=round(rate, 1) if rate is not None else None)
+    if rate is not None and rate >= CLIP_RATE_WARN:
+        logger.warning("%s: junction-dense library, %.0f clips per Mb per 1x coverage "
+                       "(>= %.0f; dataset_paper median 138): ~30 GB of memory", sample, rate,
+                       CLIP_RATE_WARN)
     genotyper = Genotyper(config.genotype, config.segment.max_cn)
     slider = Slider(fasta) if config.genotype.ref_channel else None
     # hidden split reads: clip realignment dominates the time once the CRAM

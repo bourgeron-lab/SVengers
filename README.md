@@ -1590,7 +1590,7 @@ Nextflow resources (`workflows/nextflow/nextflow.config`, scaled with the retry 
 
 | process | cpus | memory | time |
 |---|---|---|---|
-| `SVENGERS_CALL` | 8 | 24 GB, then 72 GB × (attempt − 1) | 12 h × 2^(attempt − 1), 3 retries |
+| `SVENGERS_CALL` | 8 | 24 GB, then 48 GB × (attempt − 1) | 12 h × 2^(attempt − 1), 3 retries |
 | `SVENGERS_FILTER` | 2 | 8 GB × attempt | 24 h |
 | `SVENGERS_GENOTYPE` | 2 | 8 GB × attempt | 24 h |
 | `SVENGERS_MERGE` | 16 | 16 GB × attempt | 24 h |
@@ -1599,10 +1599,13 @@ Nextflow resources (`workflows/nextflow/nextflow.config`, scaled with the retry 
 | `SVENGERS_MOSAIC` | 1 | 4 GB × attempt | 1 h |
 | `SVENGERS_REPORT` | 16 | 48 GB × attempt | 12 h |
 
-24 GB covers 2,664 of 2,670 genomes of the largest cohort (p99 16 GB); junction-dense
-genomes (normal depth but about five times the usual chimeric, supplementary-aligned reads,
-hence millions of clip pileups per chromosome) use about 64 GB: they are killed at 24 GB and
-finish at 72 GB. Only resource failures are retried
+24 GB covers 2,665 of 2,670 genomes of the largest cohort (median 4 GB, p99 7 GB);
+junction-dense genomes (normal depth but many more chimeric, supplementary-aligned reads,
+hence millions of clip pileups per chromosome) peak at 31-32 GB: they are killed at 24 GB
+after about 9 minutes and finish on the 48 GB retry. Their clip rate (soft clips per Mb of
+autosome per 1× coverage, store attribute `clip_rate`; the report's samples table and the
+export's `clip_rate` column) is 3,100-4,000 against a median of 138; the report flags 1,000
+and above. Only resource failures are retried
 (exit status 104, 130-145 or 247; `svengers` exits 137 when one of its worker processes is
 killed); a Python error fails the task at once. The Nextflow trace's `peak_rss` adds up
 the memory of every process of a task, counting the pages forked workers share with their

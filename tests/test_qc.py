@@ -1578,3 +1578,38 @@ def test_junction_supported_duplication_keeps_its_pass():
     assert sq_override("DUP", 5_000, dict(gain, cn=2), f) is None
     assert sq_override("DUP", 5_000, dict(gain, wave_score=0.25), f) is None
     assert sq_override("DUP", 5_000, dict(gain, wave_score=-1.0), f) is None  # GIAB branch
+
+
+def _store(tmp_path, clips: dict, bins: int = 2000, coverage=30.0, extra=None):
+    """A minimal zarr group shaped as an evidence store: depth_raw and sr/pos
+    per contig (lengths only matter)."""
+    import zarr
+
+    root = zarr.open_group(str(tmp_path / "s.zarr"), mode="w", zarr_format=3)
+    root.attrs.update(bin_size=1000, coverage=coverage, **(extra or {}))
+    for contig, n in clips.items():
+        g = root.create_group(contig)
+        g.create_array("depth_raw", shape=(bins,), dtype="float32")
+        if n is not None:
+            g.create_group("sr").create_array("pos", shape=(n,), dtype="uint32")
+    return root
+
+
+def test_clip_rate_from_array_lengths(tmp_path):
+    """Autosomes only, contigs without clip arrays left out: 2 Mb each, 30x."""
+    from svengers.qc import clip_rate
+
+    root = _store(tmp_path, {"chr1": 6_000, "chr2": 12_000, "chrX": 10**6, "chr3": None})
+    assert clip_rate(root) == pytest.approx(18_000 / 4 / 30)
+    assert clip_rate(_store(tmp_path, {"chrX": 10}, coverage=30.0)) is None   # no autosome
+    assert clip_rate(_store(tmp_path, {"chr1": 10}, coverage=None)) is None   # no coverage
+
+
+def test_store_clip_rate_prefers_the_recorded_value(tmp_path):
+    from types import SimpleNamespace
+
+    from svengers.qc import store_clip_rate
+
+    root = _store(tmp_path, {"chr1": 6_000})
+    assert store_clip_rate(SimpleNamespace(meta=dict(root.attrs), root=root)) == pytest.approx(100.0)
+    assert store_clip_rate(SimpleNamespace(meta={"clip_rate": 3145.3}, root=root)) == 3145.3
