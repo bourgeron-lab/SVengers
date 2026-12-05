@@ -700,6 +700,59 @@ a homozygous inversion is crossed at its two junctions by E = 2 × coverage ×
 a noise of 0.3 at 0/0; `GQ` is the posterior of the other genotypes (flat prior). A whole
 genome adds ~1.5 min to `filter`.
 
+#### Insertions (v3.0)
+
+`filter` also calls insertions of ≥ 50 bp from the evidence store (`svengers.ins`, off with
+`[filter] call_insertions = false`) and writes them among the other records as `<INS>`
+(`END` = `POS`, `SVLEN` the inserted length). Short reads do not hold a whole insertion
+and bwa-mem2 writes almost none as CIGAR `I`, but each leaves two clip pileups: reads of
+the left flank clipped on their right (the clip starts with the inserted bases) and reads
+of the right flank clipped on their left (the clip ends with them), a target-site
+duplication apart, or at the two ends of a repeat in an expansion. A candidate is a
+pileup of ≥ 2 left clips (MAPQ ≥ 20) and the next pileup of ≥ 2 right clips at most
+100 bp after it. Then, cheapest first:
+
+- allele fraction `INS_AF` = clipped reads / (clipped reads + 2 × reference reads spanning
+  the pileups, store track `ref/span`; from the coverage on a store before schema 0.8):
+  candidates below 0.15 are dropped, below 0.25 filtered `InsLowAF`;
+- clip agreement `INS_AGREE`: on each side, the share of clips sharing ≥ 2 13-mers with
+  another clip of that side, ≥ 0.6 on both. A real insertion's reads carry the same bases,
+  noise clips do not;
+- length: clips that rejoin the reference (a 13-mer unique within 200 bp of the pileup,
+  found within 40 bp of it) give the inserted length (`INS_REJOIN` clips); otherwise the
+  longest clip is a lower bound (`INS_LEN_MIN`). Below 50 bp the candidate is a small
+  insertion and is not reported: most agreeing candidates are.
+
+The genotype is a beta-binomial of the clipped reads among clipped + 2 × spanning reads,
+with means 0.03, 0.50 and 0.95 at 0/0, 0/1 and 1/1 and overdispersion 0.1, fit on HG002's
+true insertions (allele fraction medians 0.44 at 0/1, 0.85 at 1/1). A whole genome adds
+~3 min of one core to `filter`.
+
+On HG002 (GIAB v5.0q insertions ≥ 50 bp in the benchmark regions, Truvari matching by
+position, `--pctsize 0 --pctseq 0`, since the length is often a lower bound; PASS calls):
+
+| | precision | recall | F1 | GT concordance |
+|---|---|---|---|---|
+| SVengers insertions | 0.650 | 0.187 | 0.291 | 0.726 |
+| SVengers duplications (as insertions, before) | 0.853 | 0.056 | 0.105 | 0.658 |
+| both | 0.657 | 0.233 | 0.344 | 0.718 |
+| Manta 1.6 `INS` | 0.990 | 0.112 | 0.202 | 0.717 |
+| Manta 1.6 `INS` + `DUP` | 0.942 | 0.127 | 0.223 | 0.714 |
+
+Recall is 0.46 on novel sequence and ~0.08 on tandem copies of the flanking sequence
+(68 % of the truth): those reads realign to the copy and are a later step. The length
+agrees within 30 % for few calls (F1 0.079 with `--pctsize 0.7`).
+
+In 30 trios (90 genomes; ~6,700 PASS insertions per genome, 90,448 sites, 59,461 PASS
+after `cohort-filter`), a PASS insertion site carried by a member of a trio is
+inherited from a heterozygous parent at a rate of 0.49 and violates Mendelian inheritance at
+a rate of 0.10, against 0.18 (DEL), 0.20 (DUP) and 0.43 (INV) for the same 30 trios in a
+2,670-genome cohort run, counted the same way (any carrier, all three genotyped, no GQ
+threshold). Most violations are apparent de novo, ~2,800 per child. A heterozygous
+insertion's `GQ` stays below ~20 (the model separates 0/1 from 1/1 poorly), so the trio
+filters of `cohort-filter` (`trio_min_gq` 20) and the confident de novo of `ped-annotate`
+(child `GQ` ≥ 30) do not apply to insertions yet.
+
 ### 3. Merging (`svengers merge`)
 
 Filtered calls of all samples are clustered into cohort sites, DEL, DUP and INV
@@ -716,8 +769,10 @@ rescue:** a call rejected by `LowSQ` alone with SQ ≥ 1 (`--rescue-min-sq`) joi
 as a sub-threshold member; a cluster with no passing member is still emitted, as
 `RESCUE=RECURRENT`, when ≥ 2 distinct samples carry it (`--rescue-min-samples`) with summed
 best SQ ≥ 8 (`--rescue-total-sq`). A familial CNV in a hard region that scores SQ ~2 in
-every carrier would otherwise disappear. Inversion sites are numbered on their own
-(`svengers_inv_site_N`), so the DEL/DUP site ids of a run do not move. The output is a sites-only VCF with `NMEMBERS`,
+every carrier would otherwise disappear. Inversion and insertion sites are numbered on
+their own (`svengers_inv_site_N`, `svengers_ins_site_N`), so the DEL/DUP site ids of a run
+do not move. An insertion joins the cluster whose median position is within 50 bp of
+its own; the site's `SVLEN` is the members' median length. The output is a sites-only VCF with `NMEMBERS`,
 `NSAMPLES`, `SPREAD`, `PRECISE_FRAC`, `SQMAX`, `SQMEAN`, and beside it
 `sites.members.tsv.gz` (`site_id`, `sample`: the samples whose passing call nominated
 each site).
@@ -734,7 +789,9 @@ site the sample's own passing call nominated keeps a non-reference genotype when
 alone makes it 0/0, as at the filter stage (table column `own`). Each genotype also
 carries `rq`, the reference quality from the likelihood alone (flat prior), for the de
 novo check. Inversion sites are genotyped from the verified clips and same-strand pairs
-at their breakpoints, with the model of the filter stage (`cn` -1, `rd` empty).
+at their breakpoints, with the model of the filter stage (`cn` -1, `rd` empty); insertion
+sites from the left clips within 10 bp of the site, the largest right-clip pileup within
+100 bp after it and the reference reads spanning them (`sr` = clipped reads).
 
 ### 5. Cohort metrics (`svengers cohort-filter`)
 
