@@ -24,14 +24,21 @@ CohortArtifact at 46-100 % carriers in the 2670-sample cohort):
   in dataset_paper, dataset_paper flags 10,767 that PMS does not (76 the
   other way). Rare sites keep their own verdict.
 
-On chrX / chrY a man carries one copy (his genotypes are 0/0 or 1/1, his
-reference CN 1): HWE is tested on the female founders only (none on chrY),
-HighCarrierFrac on each sex's carrier fraction, and CNDiscordant against
-each carrier's own ploidy. Each sample's chrX ploidy is read from the copy
-number of its reference genotypes on chrX — the stores' ploidy, which a
-pedigree sex can contradict. Pooled, the two sexes hid chrX artifacts:
-a junction artifact carried by 96 % of the women and half of the men sat
-at 0.6-0.75 of the cohort, below ``carrier_frac_max``.
+On chrX / chrY outside the pseudo-autosomal regions a man carries one copy:
+his genotype is written haploid (0 or 1), AN adds one allele for him and AC
+one for a carrier, and a woman is not genotyped on chrY (GT '.', out of NS
+and AN). Each sample's chrX / chrY copies come from its store (the genotype
+table's ploidy, svengers.sexes; the copy number of its reference genotypes
+on chrX for tables without it) and are written to the header, one
+``##svengers_ploidy`` line per sample, for ped-annotate and the report; a
+pedigree sex the store contradicts is flagged there (Mismatch=1). In the
+PARs everyone has two copies, but the genotypers still read a man's PAR at
+his chrX ploidy (0/0 or 1/1), so HWE stays on the founders genotyped with
+two copies, and CNDiscordant compares a carrier's CN with the ploidy its
+genotype was called at. HWE is not tested on chrY. HighCarrierFrac takes
+each sex's carrier fraction on chrX / chrY: pooled, the two sexes hid chrX
+artifacts (a junction artifact carried by 96 % of the women and half of the
+men sat at 0.6-0.75 of the cohort, below ``carrier_frac_max``).
 
 - ``ChrYNoDepth``: on chrY outside the PARs, the copy number of fewer than
   half of the carriers supports the SV type (DUP above, DEL below the
@@ -83,8 +90,8 @@ import pysam
 
 from .. import __version__
 from ..ped import Pedigree
+from ..sexes import from_one_x, from_store, header_line, site_mode
 from ..vcfout import span, spec_coords
-from .mendel import site_mode
 
 logger = logging.getLogger(__name__)
 
@@ -172,25 +179,7 @@ class _KnownSites:
 _SHARED: dict = {}
 
 
-SEX_CONTIGS = ("chrX", "X", "chrY", "Y")
 CHRY_MIN_SIZE = 1000   # one bin of the depth tracks (fast_bin_size)
-
-
-def hemizygous_x(tables: dict, samples: list[str], x_sites):
-    """Per sample (in ``samples`` order): one chrX copy, from the median copy
-    number of its 0/0 genotypes on the chrX sites (``x_sites``: indices).
-    ``tables[s]``: columns by name (the chrX rows alone in cohort-filter)."""
-    import numpy as np
-
-    out = np.zeros(len(samples), dtype=bool)
-    if len(x_sites) == 0:
-        return out
-    for k, s in enumerate(samples):
-        t = tables[s]
-        cn = t["cn"][x_sites]
-        ref = cn[(t["nalt"][x_sites] == 0) & (cn >= 0)]
-        out[k] = len(ref) >= 10 and float(np.median(ref)) < 1.5
-    return out
 
 
 TRIO_DEFAULTS = {
@@ -275,16 +264,19 @@ def weak_genotype(svtype: str, length: int, pe, rd, t: dict | None = None,
 
 
 def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
-                   known_common_frac, trio: dict | None = None) -> pysam.VariantHeader:
+                   known_common_frac, trio: dict | None = None,
+                   sexes: dict | None = None) -> pysam.VariantHeader:
     t = {**TRIO_DEFAULTS, **(trio or {})}
     with pysam.VariantFile(str(sites_vcf)) as sites:
         header = sites.header.copy()
     header.add_line(f"##source=svengers-cohort-{__version__}")
+    for s in samples if sexes else ():
+        header.add_line(header_line(s, sexes[s]))
     for line in (
         ("AC", "A", "Integer", "Alternate allele count"),
-        ("AN", "1", "Integer", "Total genotyped alleles"),
+        ("AN", "1", "Integer", "Total genotyped alleles (one for a man on chrX/chrY outside the PARs)"),
         ("AF", "A", "Float", "Alternate allele frequency"),
-        ("NS", "1", "Integer", "Samples with a genotype"),
+        ("NS", "1", "Integer", "Samples with a genotype (no woman on chrY)"),
         ("NCARRIER", "1", "Integer", "Samples carrying the variant after re-genotyping"),
         ("GTR_DISC", "1", "Float",
          "Absolute discordance between nominating-sample count and re-genotyped carriers "
@@ -444,7 +436,10 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     i0, i1, part = task
     sh = _SHARED
     samples, is_founder = sh["samples"], sh["is_founder"]
-    male = sh["male"]
+    px, py = sh["px"], sh["py"]       # chrX / chrY copies of each sample (svengers.sexes)
+    one_x = px == 1
+    two = np.full(len(samples), 2, dtype=np.int8)
+    gtp = np.full((i1 - i0, len(samples)), 2, dtype=np.int8)   # ploidy of each written GT
     artifact_af = sh["artifact_af"]
     artifact_gtr_discordance = sh["artifact_gtr_discordance"]
     carrier_frac_max = sh["carrier_frac_max"]
@@ -487,15 +482,25 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                 new.info[k] = v
 
             svtype = rec.info.get("SVTYPE", "")
-            sex_contig = rec.contig in SEX_CONTIGS
-            ploidy = np.where(male, 1, 2) if sex_contig else np.full(len(samples), 2)
+            mode = site_mode(rec.contig, start, end)
+            sex_contig = mode != "auto"
+            # copies: what the sample carries here (AN, the written GT); model: the
+            # ploidy its genotype was called at (store contig ploidy: a man's PAR too)
+            if mode == "auto":
+                copies = model = two
+            elif mode == "par":
+                copies, model = two, (px if rec.contig in ("chrX", "X") else py)
+            else:
+                copies = model = px if mode == "x" else py
+            gtp[j] = copies
+            b_nalt[j][copies == 0] = -1     # a woman on chrY: no genotype
             hit = known.lookup(rec.contig, start, end, svtype) if known is not None else None
             if ref_priors and hit is not None and hit["an"] > 0:
                 # Hardy-Weinberg priors at the reference cohort's frequency,
                 # estimated as site_em does: never 0 or 1
                 prior_af = (hit["ac"] + 0.5) / (hit["an"] + 1.0)
                 pl = np.stack([blk["pl0"][j], blk["pl1"][j], blk["pl2"][j]], axis=1)
-                fx = site_fixed(pl, b_nalt[j], ploidy == 1,
+                fx = site_fixed(pl, b_nalt[j], model == 1,
                                 (blk["flags"][j] & FLAG_OWN).astype(bool), prior_af)
                 if fx is not None:
                     b_nalt[j], b_gq[j] = fx
@@ -504,7 +509,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             if hwe_priors:
                 # per-site priors: Hardy-Weinberg at the site's EM allele frequency
                 pl = np.stack([blk["pl0"][j], blk["pl1"][j], blk["pl2"][j]], axis=1)
-                em = site_em(pl, b_nalt[j], ploidy == 1,
+                em = site_em(pl, b_nalt[j], model == 1,
                              (blk["flags"][j] & FLAG_OWN).astype(bool))
                 if em is not None:
                     b_nalt[j], b_gq[j], em_af = em
@@ -524,12 +529,12 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                 ft[j] = np.where(weak, FT_WEAK, np.where(called, FT_PASS, FT_MISSING))
 
             ns = int(called.sum())
-            an = 2 * ns
-            ac = int(col_nalt[called].sum())
+            an = int(copies[called].sum())
+            ac = int(np.minimum(col_nalt, copies)[called].sum())   # a man's 1/1 is one allele
             ncar = int((col_nalt > 0).sum())
             f = is_founder & called
             if sex_contig:
-                f &= ~male    # women only: a man is never heterozygous
+                f &= (model == 2) & (copies == 2)   # genotyped with two copies
             het = int((col_nalt[f] == 1).sum())
             hom_alt = int((col_nalt[f] == 2).sum())
             hom_ref = int((col_nalt[f] == 0).sum())
@@ -569,7 +574,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             fracs = [carrier_frac] if ns >= 4 else []
             if sex_contig:   # each sex on its own
                 fracs = []
-                for grp in (male, ~male):
+                for grp in (one_x, ~one_x):
                     n_grp = int((called & grp).sum())
                     if n_grp >= 4:
                         fracs.append(int(((col_nalt > 0) & grp).sum()) / n_grp)
@@ -577,7 +582,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                 tags.append("HighCarrierFrac")
 
             sel = (col_nalt > 0) & (col_cn >= 0)
-            carrier_cn, carrier_pl = col_cn[sel], ploidy[sel]
+            carrier_cn, carrier_pl = col_cn[sel], model[sel]
             if len(carrier_cn) >= 2:
                 contra = (
                     (carrier_cn < carrier_pl) if svtype == "DUP" else (carrier_cn > carrier_pl)
@@ -682,7 +687,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     if known is not None:
         known.vcf.close()
 
-    fmt = BlockFormatter(b_nalt, b_gq, b_cn, b_rd, b_pe, blk["sr"], blk["rq"], ft, has_ft)
+    fmt = BlockFormatter(b_nalt, b_gq, b_cn, b_rd, b_pe, blk["sr"], blk["rq"], ft, has_ft, gtp)
     fo = BGZFile(part, "wb") if part.endswith(".gz") else open(part, "wb")
     with fo:
         for r0 in range(0, n_rec, _RENDER_ROWS):
@@ -711,12 +716,47 @@ def _convert_one(task: tuple[str, str]) -> str:
                         _SHARED["sites_digest"])
 
 
-def _hemizygous_one(k: int) -> bool:
+def _sample_sexes(samples: list[str], tables: list, x_sites, pedigree, jobs: int) -> dict:
+    """chrX / chrY copies of each sample (svengers.sexes): its table's store ploidy;
+    for a table without one (text tables, tables before 2.x), the copy number of its
+    reference genotypes on chrX outside the PARs (:func:`_hemizygous_one`), else the
+    pedigree sex."""
+    from ..parallel import pmap
+
+    sex_of = pedigree.sex_of if pedigree else (lambda _s: 0)
+    out = {}
+    for s, t in zip(samples, tables, strict=True):
+        p = from_store(t.ploidy_x, t.ploidy_y, sex_of(s))
+        if p is not None:
+            out[s] = p
+    need = [k for k, s in enumerate(samples) if s not in out]
+    if need:
+        _SHARED.update(tables=tables, x_sites=x_sites)
+        one = list(pmap(_hemizygous_one, need, jobs)) if len(x_sites) else [None] * len(need)
+        for k, v in zip(need, one, strict=True):
+            s = samples[k]
+            out[s] = (from_one_x(v, "genotypes", sex_of(s)) if v is not None
+                      else from_one_x(sex_of(s) == 1, "pedigree", sex_of(s)))
+    n_store = len(samples) - len(need)
+    bad = sorted(s for s, p in out.items() if p.mismatch)
+    logger.info("cohort-filter: %d samples with one chrX, %d with a chrY (%d from the stores, "
+                "%d from their genotypes or pedigree)", sum(p.one_x for p in out.values()),
+                sum(p.has_y for p in out.values()), n_store, len(need))
+    if bad:
+        logger.warning("cohort-filter: %d samples whose pedigree sex the chrY contradicts (Mismatch=1 "
+                       "in the header): %s%s", len(bad), ", ".join(bad[:10]), " ..." if len(bad) > 10 else "")
+    return out
+
+
+def _hemizygous_one(k: int) -> bool | None:
+    """One chrX copy: the median copy number of the sample's 0/0 genotypes on chrX
+    outside the PARs below 1.5; None under 10 such genotypes (too few to tell)."""
     import numpy as np
 
-    x = _SHARED["x_sites"]
-    rows = _SHARED["tables"][k].take(("cn", "nalt"), x)
-    return bool(hemizygous_x({"s": rows}, ["s"], np.arange(len(x)))[0])
+    rows = _SHARED["tables"][k].take(("cn", "nalt"), _SHARED["x_sites"])
+    cn = rows["cn"]
+    ref = cn[(rows["nalt"] == 0) & (cn >= 0)]
+    return float(np.median(ref)) < 1.5 if len(ref) >= 10 else None
 
 
 def run_cohort_filter(
@@ -818,10 +858,9 @@ def run_cohort_filter(
             {ind.sample_id for ind in pedigree.founders()} if pedigree else set(samples)
         )
         ordered = [tables[s] for s in samples]
-        # one chrX: from each sample's chrX rows alone (no pass over every site)
-        _SHARED.update(tables=ordered, x_sites=sites.x_sites)
-        male = np.array(list(pmap(_hemizygous_one, range(len(samples)), jobs)), dtype=bool) \
-            if len(sites.x_sites) else np.zeros(len(samples), dtype=bool)
+        sexes = _sample_sexes(samples, ordered, sites.x_sites, pedigree, jobs)
+        px = np.array([sexes[s].x for s in samples], dtype=np.int8)
+        py = np.array([sexes[s].y for s in samples], dtype=np.int8)
         pos = {s: k for k, s in enumerate(samples)}
         trios = [
             (pos[c.sample_id], pos[f.sample_id], pos[m.sample_id])
@@ -832,9 +871,8 @@ def run_cohort_filter(
             if trios else (np.zeros(0, dtype=np.int64),) * 3
         logger.info("cohort-filter: %d complete trios (LowTransmission, DeNovoExcess)",
                     len(trios))
-        logger.info("cohort-filter: %d samples with one chrX", int(male.sum()))
         _SHARED.update(
-            tables=ordered, samples=samples, male=male,
+            tables=ordered, samples=samples, px=px, py=py,
             is_founder=np.array([s in founders for s in samples]),
             sites_vcf=str(sites_vcf),
             offsets=np.array(sites.offsets, dtype=np.int64) if sites.offsets else None,
@@ -865,7 +903,7 @@ def run_cohort_filter(
         head = f"{tmp}/header{ext}"
         header = _cohort_header(
             sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
-            known_common_frac, trio,
+            known_common_frac, trio, sexes,
         )
         with pysam.VariantFile(head, mode, header=header):
             pass

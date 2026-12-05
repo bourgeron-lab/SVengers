@@ -116,9 +116,10 @@ def _put(out, p, src, a, b):  # pragma: no cover - numba
 
 @njit(cache=True)
 def render(j0, j1, order, nkeys, nalt, gq, cn, rdi, pe, sr, rq, ft,
-           rd_bytes, rd_off, ft_bytes, ft_off, out, ends):  # pragma: no cover - numba
+           rd_bytes, rd_off, ft_bytes, ft_off, gtp, out, ends):  # pragma: no cover - numba
     """The sample columns of records [j0, j1) ('\\tS1\\tS2...', no newline)
-    into ``out``; ``ends[j - j0]``: end offset of record j."""
+    into ``out``; ``ends[j - j0]``: end offset of record j. ``gtp``: ploidy of each
+    GT (1: haploid, '0' / '1' / '.'; 0: no copy, '.'), else diploid."""
     n_s = nalt.shape[1]
     p = 0
     for j in range(j0, j1):
@@ -132,7 +133,13 @@ def render(j0, j1, order, nkeys, nalt, gq, cn, rdi, pe, sr, rq, ft,
                     out[p] = 58   # ':'
                     p += 1
                 key = order[j, k]
-                if key == K_GT:
+                if key == K_GT and gtp[j, s] <= 1:
+                    if a < 0:
+                        out[p] = 46
+                    else:
+                        out[p] = 49 if a > 0 else 48
+                    p += 1
+                elif key == K_GT:
                     if a < 0:
                         out[p] = 46
                         out[p + 1] = 47
@@ -250,9 +257,11 @@ class BlockFormatter:
     Arrays (rows x samples): nalt/gq/cn/rq int8, rd float32, pe/sr uint16,
     ft int8 (FT code, any value where ``has_ft`` is False)."""
 
-    def __init__(self, nalt, gq, cn, rd, pe, sr, rq, ft, has_ft):
+    def __init__(self, nalt, gq, cn, rd, pe, sr, rq, ft, has_ft, gtp=None):
         self.nalt, self.gq, self.cn, self.pe, self.sr, self.rq = nalt, gq, cn, pe, sr, rq
         self.ft = ft
+        self.gtp = (np.full(nalt.shape, 2, dtype=np.int8) if gtp is None
+                    else np.ascontiguousarray(gtp, dtype=np.int8))
         n_rec = nalt.shape[0]
         self.rdi, texts = _rd_tokens(nalt, rd)
         self.rd_bytes, self.rd_off = _tokens(texts)
@@ -272,7 +281,7 @@ class BlockFormatter:
         ends = np.zeros(j1 - j0, dtype=np.int64)
         n = render(j0, j1, self.order, self.nkeys, self.nalt, self.gq, self.cn, self.rdi,
                    self.pe, self.sr, self.rq, self.ft, self.rd_bytes, self.rd_off,
-                   FT_BYTES, FT_OFF, out, ends)
+                   FT_BYTES, FT_OFF, self.gtp, out, ends)
         return out[:n], ends
 
 
@@ -280,5 +289,5 @@ def warm_up() -> None:
     """Compile the kernels once (in the parent, before the workers fork)."""
     a = np.zeros((1, 1), dtype=np.int8)
     u = np.zeros((1, 1), dtype=np.uint16)
-    f = BlockFormatter(a, a, a, np.zeros((1, 1), np.float32), u, u, a, a, np.zeros(1, bool))
+    f = BlockFormatter(a, a, a, np.zeros((1, 1), np.float32), u, u, a, a, np.zeros(1, bool), a)
     f.samples(0, 1)

@@ -32,7 +32,9 @@ srv       uint16   of the sr clips, those continuing across the deletion
 ``format`` (FORMAT_TAG), ``sample``, ``n_sites``, ``sites_digest`` (the
 site list it was made from, :func:`SiteList.digest`: a table genotyped on
 another sites VCF is refused), ``n_genotyped`` (rows with flag bit 0),
-``ploidy_x`` (the store's chrX ploidy, -1 unknown; informative only).
+``ploidy_x`` / ``ploidy_y`` (the store's chrX / chrY copies, -1 unknown;
+``ploidy_y`` absent from tables before 3.0: read as -1), the sample's sexes
+for cohort-filter (svengers.sexes).
 
 The text table (``--out *.tsv``, GENOTYPE_COLUMNS) stays readable by
 `cohort-filter`; :func:`tsv_to_table` converts one into this layout with
@@ -48,6 +50,8 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+
+from ..sexes import site_mode
 
 FORMAT_TAG = "svengers-gt/1"
 
@@ -108,8 +112,8 @@ class SiteList:
                     break
                 if ids:
                     self.ids.append(rec.id)
-                if rec.contig in ("chrX", "X"):
-                    x_sites.append(n)
+                if rec.contig in ("chrX", "X") and site_mode(rec.contig, rec.start, rec.stop) == "x":
+                    x_sites.append(n)   # chrX outside the PARs (one copy in a man)
                 buf.append(f"{rec.id}\t{rec.contig}\t{rec.pos}\t{rec.stop}\n")
                 if len(buf) >= 65536:
                     h.update("".join(buf).encode())
@@ -157,19 +161,21 @@ class TableBuilder:
         if srv not in (None, ""):
             c["srv"][i] = min(int(srv), 65534)
 
-    def save(self, path: str | Path, sample: str, sites_digest: str, ploidy_x: int = -1) -> None:
+    def save(self, path: str | Path, sample: str, sites_digest: str, ploidy_x: int = -1,
+             ploidy_y: int = -1) -> None:
         n_gt = int((self.cols["flags"] & FLAG_GENOTYPED).astype(bool).sum())
-        save_table(path, self.cols, sample, sites_digest, n_gt, ploidy_x)
+        save_table(path, self.cols, sample, sites_digest, n_gt, ploidy_x, ploidy_y)
 
 
 def save_table(path: str | Path, cols: dict[str, np.ndarray], sample: str, sites_digest: str,
-               n_genotyped: int, ploidy_x: int = -1) -> None:
+               n_genotyped: int, ploidy_x: int = -1, ploidy_y: int = -1) -> None:
     n = len(cols["nalt"])
     meta = {
         "format": np.array(FORMAT_TAG), "sample": np.array(sample),
         "n_sites": np.array(n, dtype=np.int64), "sites_digest": np.array(sites_digest),
         "n_genotyped": np.array(n_genotyped, dtype=np.int64),
         "ploidy_x": np.array(ploidy_x, dtype=np.int8),
+        "ploidy_y": np.array(ploidy_y, dtype=np.int8),
     }
     arrays = {k: np.ascontiguousarray(cols[k], dtype=ALL_COLUMNS[k][0])
               for k in ALL_COLUMNS if k in cols}
@@ -213,6 +219,7 @@ class GenotypeTable:
         self.sites_digest = str(meta["sites_digest"])
         self.n_genotyped = int(meta["n_genotyped"])
         self.ploidy_x = int(meta["ploidy_x"])
+        self.ploidy_y = int(meta["ploidy_y"]) if "ploidy_y" in meta else -1
         self.mapped = mapped
         self.fd = os.open(self.path, os.O_RDONLY) if keep_fd and not mapped else None
         self.cols: dict[str, np.ndarray] = {}

@@ -463,6 +463,7 @@ def test_cohort_filter_sex_chromosomes(tmp_path):
 
     from svengers.cohort.genotyper import GENOTYPE_COLUMNS
     from svengers.cohort.metrics import run_cohort_filter
+    from svengers.sexes import SamplePloidy, read_header
 
     men, women = [f"M{k}" for k in range(6)], [f"F{k}" for k in range(6)]
     # X1: junction artifact, every woman 0/1 at CN 2 and half the men: 0.75 pooled
@@ -503,6 +504,17 @@ def test_cohort_filter_sex_chromosomes(tmp_path):
     assert list(out["X2"].filter.keys()) == ["PASS"]
     assert out["X3"].info["CN_DISC"] == 0.0                     # CN 2 is a gain for a man
     assert list(out["X3"].filter.keys()) == ["PASS"]
+    # a man's genotype is haploid, one allele of AN (6 men x 1 + 6 women x 2)
+    x2 = out["X2"].samples
+    assert (x2["M0"]["GT"], x2["M5"]["GT"], x2["F0"]["GT"]) == ((1,), (0,), (0, 0))
+    assert (out["X2"].info["AC"], out["X2"].info["AN"]) == ((3,), 18)
+    assert out["X2"].info["AF"][0] == pytest.approx(3 / 18, abs=1e-6)
+    assert (out["X1"].info["AC"], out["X1"].info["AN"]) == ((9,), 18)
+    # text tables carry no store ploidy: the sexes come from the chrX genotypes
+    with pysam.VariantFile(str(tmp_path / "cohort.vcf.gz")) as vf:
+        table = read_header(vf.header)
+    assert table["M0"] == SamplePloidy(1, 1, "genotypes", 0)
+    assert table["F0"] == SamplePloidy(2, 0, "genotypes", 0)
 
 
 def test_cohort_filter_chry_no_depth(tmp_path):
@@ -556,6 +568,15 @@ def test_cohort_filter_chry_no_depth(tmp_path):
     assert list(out["Y3"].filter.keys()) == ["PASS"]
     assert list(out["Y4"].filter.keys()) == ["ChrYNoDepth"]   # CN 0, but 600 bp
     assert counts["chry_no_depth"] == 2
+    # women are not genotyped on chrY outside the PARs: no GT, no NS, no AN
+    y2 = out["Y2"]
+    assert y2.samples["F0"]["GT"] == (None,) and y2.samples["F0"]["GQ"] is None
+    assert (y2.samples["M0"]["GT"], y2.samples["M5"]["GT"]) == ((1,), (0,))
+    assert (y2.info["NS"], y2.info["AN"], y2.info["AC"]) == (6, 6, (2,))
+    # inside PAR1 everyone has two copies
+    y3 = out["Y3"]
+    assert y3.samples["F0"]["GT"] == (0, 0) and y3.samples["M0"]["GT"] == (1, 1)
+    assert (y3.info["NS"], y3.info["AN"], y3.info["AC"]) == (12, 24, (8,))
 
 
 @pytest.mark.parametrize("child,father,mother,mode,male,expected", [
@@ -742,3 +763,81 @@ def test_weak_genotype_at_a_junction_duplication_site():
     assert not weak_genotype("DUP", 800, pe, rd, junc_frac=1.0).any()
     assert weak_genotype("DEL", 5_000, pe, np.array([0.5, 0.9, 0.5, np.nan]),
                          junc_frac=1.0).tolist() == [False, True, False, False]
+
+
+def test_ped_annotate_reads_the_ploidy_table(tmp_path):
+    """The children's sexes come from the cohort VCF's ##svengers_ploidy lines; a
+    child without one (a cohort VCF before 3.0) from its chrX genotypes, else the
+    pedigree. An XXY son counts as having one chrY but two chrX."""
+    import pysam
+
+    from svengers.cohort.mendel import child_is_male, child_sexes
+    from svengers.ped import Individual, Pedigree
+    from svengers.sexes import from_store, header_line
+
+    ped = Pedigree({s: Individual("F", s, f, m, sex, "1") for s, f, m, sex in (
+        ("DAD", None, None, 1), ("MUM", None, None, 2),
+        ("K1", "DAD", "MUM", 1), ("K2", "DAD", "MUM", 1), ("K3", "DAD", "MUM", 2))})
+    h = pysam.VariantHeader()
+    h.contigs.add("chrX", length=156_040_895)
+    h.add_line(header_line("K1", from_store(2, 1, 1)))      # XXY
+    for s in ("DAD", "MUM", "K1", "K2", "K3"):
+        h.add_sample(s)
+    path = str(tmp_path / "cohort.vcf.gz")
+    with pysam.VariantFile(path, "wz", header=h):
+        pass
+    sexes = child_sexes(path, ped.trios(), ped)
+    assert sexes["K1"].source == "store" and (sexes["K1"].x, sexes["K1"].y) == (2, 1)
+    assert not child_is_male(sexes, "K1", "x") and child_is_male(sexes, "K1", "y")
+    assert sexes["K2"].one_x and sexes["K2"].has_y            # no line, no CN: the pedigree
+    assert not sexes["K3"].one_x and not child_is_male(sexes, "K3", "y")
+    assert not child_is_male(sexes, "nobody", "x")
+
+
+def test_ped_annotate_chry_trios_without_the_mother(tmp_path):
+    """On chrY outside the PARs the mother has no genotype (no chrY): the son's trio
+    reads the father alone, and a daughter's is not genotyped there."""
+    import csv
+
+    import pysam
+
+    from svengers.cohort.mendel import run_ped_annotate
+    from svengers.ped import Individual, Pedigree
+    from svengers.sexes import from_store, header_line
+
+    ped = Pedigree({s: Individual("F", s, f, m, sex, "1") for s, f, m, sex in (
+        ("DAD", None, None, 1), ("MUM", None, None, 2),
+        ("SON", "DAD", "MUM", 1), ("GIRL", "DAD", "MUM", 2))})
+    h = pysam.VariantHeader()
+    h.contigs.add("chrY", length=57_227_415)
+    h.info.add("SVTYPE", "1", "String", "t")
+    h.formats.add("GT", "1", "String", "g")
+    h.formats.add("GQ", "1", "Integer", "q")
+    for s, x in (("DAD", 1), ("MUM", 2), ("SON", 1), ("GIRL", 2)):
+        h.add_line(header_line(s, from_store(x)))
+        h.add_sample(s)
+    path = tmp_path / "cohort.vcf.gz"
+    with pysam.VariantFile(str(path), "wz", header=h) as out:
+        for k, (sid, dad, son) in enumerate((("paternal", 1, 1), ("denovo", 0, 1), ("ref", 0, 0))):
+            r = out.new_record(contig="chrY", start=10_000_000 + k * 100_000,
+                               stop=10_005_000 + k * 100_000, alleles=("N", "<DEL>"), id=sid)
+            r.info["SVTYPE"] = "DEL"
+            for s, gt in (("DAD", (dad,)), ("SON", (son,)), ("MUM", (None,)), ("GIRL", (None,))):
+                r.samples[s]["GT"] = gt
+                if None not in gt:
+                    r.samples[s]["GQ"] = 50
+            out.write(r)
+    pysam.tabix_index(str(path), preset="vcf", force=True)
+    stats = {st.child: st for st in run_ped_annotate(path, ped, tmp_path / "m.tsv", tmp_path / "s.tsv")}
+    rows = {r["site_id"]: r for r in csv.DictReader(open(tmp_path / "m.tsv"), delimiter="\t")}
+    assert set(rows) == {"paternal", "denovo"} and {r["child"] for r in rows.values()} == {"SON"}
+    assert rows["paternal"]["inheritance"] == "paternal"
+    assert (rows["paternal"]["mother_gt"], rows["paternal"]["mother_gq"]) == (".", "")
+    assert (rows["denovo"]["inheritance"], rows["denovo"]["dnq"]) == ("denovo", "50")
+    assert (stats["SON"].n_genotyped, stats["SON"].n_denovo) == (3, 1)
+    assert stats["GIRL"].n_genotyped == 0
+    # bench trios reads the same trio-sites
+    from svengers.bench.trios import sweep
+
+    [row] = sweep(path, ped, thresholds=[0])
+    assert (row["n_genotyped"], row["n_denovo"]) == (3, 1)

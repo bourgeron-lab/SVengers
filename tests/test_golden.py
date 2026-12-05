@@ -228,13 +228,17 @@ def test_golden_outputs(golden_run):
 
 def test_text_genotype_tables_give_the_same_cohort_vcf(golden_run):
     """The binary genotype tables (.gt.npz) and the text ones give the same
-    cohort VCF, byte for byte once decompressed (header included)."""
+    cohort VCF, byte for byte once decompressed (header included), but for where
+    each sample's ploidy came from: a text table carries no store ploidy, and the
+    fixture has too few chrX sites to tell, so its sexes are the pedigree's."""
     def text(p: Path) -> bytes:
         with gzip.open(p, "rb") as fh:
             return fh.read()
 
     binary = text(golden_run / "run" / "cohort" / "cohort.vcf.gz")
-    assert binary == text(golden_run / "genotypes_text" / "cohort.vcf.gz")
+    from_text = text(golden_run / "genotypes_text" / "cohort.vcf.gz")
+    assert binary.count(b"Source=store") == 3 and from_text.count(b"Source=pedigree") == 3
+    assert binary.replace(b"Source=store", b"") == from_text.replace(b"Source=pedigree", b"")
     assert len(binary.splitlines()) > 50
 
 

@@ -15,6 +15,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .sexes import parse_sex
+
 logger = logging.getLogger(__name__)
 
 _COLUMNS = ("sample_id", "cram", "batch", "sex", "depth_bedgraph", "vaf_bedgraph",
@@ -65,7 +67,7 @@ class Manifest:
                         sample_id=row["sample_id"].strip(),
                         cram=row["cram"].strip(),
                         batch=(row.get("batch") or "").strip(),
-                        sex=int(row.get("sex") or 0),
+                        sex=parse_sex(row.get("sex")),
                         depth_bedgraph=(row.get("depth_bedgraph") or "").strip(),
                         vaf_bedgraph=(row.get("vaf_bedgraph") or "").strip(),
                         depth_allmq_bedgraph=(row.get("depth_allmq_bedgraph") or "").strip(),
