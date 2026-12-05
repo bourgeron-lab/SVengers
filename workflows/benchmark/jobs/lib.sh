@@ -3,9 +3,12 @@
 # Environment, set by the generated script: SAMTOOLS, BCFTOOLS, APPTAINER, TIME_BIN (GNU time, empty: none),
 # TRUVARI_SIF.
 
-# read-group sample name (SM) of a BAM/CRAM: `svengers call --sample` must match it
+# read-group sample name (SM) of a BAM/CRAM: `svengers call --sample` must match it. awk reads the whole
+# header: a reader that stops at the first @RG (grep -m1) makes samtools die of SIGPIPE, exit 141 under
+# the job scripts' pipefail.
 rg_sample() {
-  "$SAMTOOLS" view -H "$1" | grep -m1 '^@RG' | tr '\t' '\n' | grep '^SM:' | cut -c4-
+  "$SAMTOOLS" view -H "$1" | awk -F'\t' '!done && /^@RG/ {
+    for (i = 2; i <= NF; i++) if ($i ~ /^SM:/) { print substr($i, 4); done = 1; break } }'
 }
 
 # timed OUT.time CMD...: CMD under GNU time -v (wall, CPU, peak RSS read back by resources.py)
