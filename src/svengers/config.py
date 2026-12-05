@@ -521,6 +521,9 @@ class FilterConfig:
     # inversions called from the store (clip sequences + same-strand pairs, svengers.inv) and written to the
     # filtered VCF among the DEL/DUP records, which are left unchanged; hard filters only (no model)
     call_inversions: bool = True
+    # insertions called from the store (clip pileups whose clips agree, svengers.ins) and written likewise;
+    # hard filters only
+    call_insertions: bool = True
 
 
 @dataclass(frozen=True)

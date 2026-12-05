@@ -5,7 +5,8 @@ chaining. A call joins a cluster only if it is compatible with the cluster's
 running CENTROID (median start/end of members), so cluster diameter stays
 bounded and distinct nearby events are not fused. DEL and DUP cluster
 independently; precise (split-read-resolved) and imprecise calls use
-different tolerances.
+different tolerances. Inversions cluster on their own, and insertions (a point
+and a length) by position: within INS_TOL bp of the cluster's median.
 
 Output: a sites-only VCF (no genotypes) consumed by `svengers genotype`.
 """
@@ -29,6 +30,9 @@ from ..vcfout import add_coords_line, clamp_end, span, spec_coords, sv_record
 
 logger = logging.getLogger(__name__)
 
+SV_TYPES = ("DEL", "DUP", "INV", "INS")
+INS_TOL = 50   # insertions of one site: positions this close to the cluster's median
+
 
 def _median(values: list[int]) -> int:
     """int(np.median(values)) of a sorted list, bit for bit."""
@@ -47,6 +51,7 @@ class MemberCall:
     passing: bool = True   # PASS (or kept-filter) in the single-sample VCF
     sq: float = 0.0
     junction: bool = False  # SOURCE BOTH or JUNCTION: discordant pairs / split reads
+    svlen: int = 0          # insertions: the inserted length
 
 
 @dataclass(slots=True)
@@ -94,6 +99,8 @@ class SiteCluster:
 
 def _compatible(call: MemberCall, cluster: SiteCluster) -> bool:
     c_start, c_end = cluster.start, cluster.end
+    if cluster.svtype == "INS":
+        return abs(call.start - c_start) <= INS_TOL
     size = max(call.end - call.start, c_end - c_start, 1)
     inter = min(call.end, c_end) - max(call.start, c_start)
     if inter <= 0:
@@ -128,16 +135,17 @@ def cluster_calls(
     creation order, then the still-open ones, DEL before DUP.
     """
     horizon = 1_000_000  # clusters ending this far before the sweep line are closed
-    live: dict[str, list[tuple[int, SiteCluster]]] = {"DEL": [], "DUP": [], "INV": []}
-    dead: dict[str, list[tuple[int, int, SiteCluster]]] = {"DEL": [], "DUP": [], "INV": []}
+    live: dict[str, list[tuple[int, SiteCluster]]] = {t: [] for t in SV_TYPES}
+    dead: dict[str, list[tuple[int, int, SiteCluster]]] = {t: [] for t in SV_TYPES}
     done: list[SiteCluster] = []
     created = 0
 
     for call, svtype in calls:
         heap = dead[svtype]
+        reach = INS_TOL if svtype == "INS" else 0   # a point: compatible until INS_TOL past it
         active = []
         for idx, cl in live[svtype]:
-            if cl.end <= call.start:
+            if cl.end + reach <= call.start:
                 heapq.heappush(heap, (cl.end, idx, cl))
             else:
                 active.append((idx, cl))
@@ -151,8 +159,11 @@ def cluster_calls(
         best, best_ro = None, 0.0
         for _, cl in active:
             if _compatible(call, cl):
-                inter = min(call.end, cl.end) - max(call.start, cl.start)
-                ro = inter / max(call.end - call.start, cl.end - cl.start)
+                if svtype == "INS":   # the nearest
+                    ro = 1.0 / (1 + abs(call.start - cl.start))
+                else:
+                    inter = min(call.end, cl.end) - max(call.start, cl.start)
+                    ro = inter / max(call.end - call.start, cl.end - cl.start)
                 if ro > best_ro:
                     best, best_ro = cl, ro
         if best is not None:
@@ -161,7 +172,7 @@ def cluster_calls(
             active.append((created, SiteCluster(svtype=svtype, members=[call])))
             created += 1
 
-    for svtype in ("DEL", "DUP", "INV"):
+    for svtype in SV_TYPES:
         rest = live[svtype] + [(idx, cl) for _, idx, cl in dead[svtype]]
         done.extend(cl for _, cl in sorted(rest, key=lambda t: t[0]))
     return done
@@ -189,7 +200,7 @@ def read_sample_calls(
         has_source = "SOURCE" in vcf.header.info
         for rec in vcf:
             svtype = rec.info.get("SVTYPE")
-            if svtype not in ("DEL", "DUP", "INV"):
+            if svtype not in SV_TYPES:
                 continue
             fmt = rec.samples[sample]
             sq = fmt.get("SQ")
@@ -223,6 +234,7 @@ def read_sample_calls(
                     passing=passing or not pass_only,
                     sq=sq,
                     junction=has_source and rec.info.get("SOURCE") in ("BOTH", "JUNCTION"),
+                    svlen=abs(int(rec.info.get("SVLEN", 0) or 0)) if svtype == "INS" else 0,
                 )
             )
     return out
@@ -237,7 +249,7 @@ def _contig_sites(work: tuple) -> list[tuple[int, int, str, list[tuple], list[st
     contig, length, rescue_min_samples, rescue_total_sq = work
     by_key = _BY_KEY
     merged: list[tuple[int, SiteCluster]] = []
-    for svtype in ("DEL", "DUP", "INV"):
+    for svtype in SV_TYPES:
         calls = by_key.get((contig, svtype), [])
         if not calls:
             continue
@@ -278,6 +290,9 @@ def _contig_sites(work: tuple) -> list[tuple[int, int, str, list[tuple], list[st
         ]
         if rescued:
             info.append(("RESCUE", "RECURRENT"))
+        if cl.svtype == "INS":
+            end = start + 1
+            info.append(("SVLEN", _median(sorted(m.svlen for m in cl.members))))   # the members' median length
         own = sorted({m.sample for m in cl.members if m.passing})
         sites.append((start, end, cl.svtype, info, own))
     return sites
@@ -333,6 +348,7 @@ def run_merge(
     header.add_line('##ALT=<ID=DEL,Description="Deletion">')
     header.add_line('##ALT=<ID=DUP,Description="Duplication">')
     header.add_line('##ALT=<ID=INV,Description="Inversion">')
+    header.add_line('##ALT=<ID=INS,Description="Insertion">')
     header.info.add("SVTYPE", "1", "String", "Type of structural variant")
     header.info.add("END", "1", "Integer", "End position")
     header.info.add("SVLEN", "1", "Integer", "Signed length")
@@ -367,7 +383,7 @@ def run_merge(
         per_contig = list(pmap(_contig_sites, work, jobs))
     finally:
         _BY_KEY = None
-    n_sites = n_inv = 0   # inversion sites numbered apart: DEL/DUP site ids do not move
+    n_sites = n_inv = n_ins = 0   # inversion and insertion sites numbered apart: DEL/DUP site ids do not move
     out_path = str(out_vcf)
     mode = "wz" if out_path.endswith(".gz") else "w"
     with (
@@ -379,6 +395,9 @@ def run_merge(
                 if svtype == "INV":
                     n_inv += 1
                     site_id = f"svengers_inv_site_{n_inv}"
+                elif svtype == "INS":
+                    n_ins += 1
+                    site_id = f"svengers_ins_site_{n_ins}"
                 else:
                     n_sites += 1
                     site_id = f"svengers_site_{n_sites}"
@@ -390,5 +409,6 @@ def run_merge(
                     mem.write(f"{site_id}\t{s}\n")
     if mode == "wz":
         pysam.tabix_index(out_path, preset="vcf", force=True)
-    logger.info("merge: %d input VCFs -> %d DEL/DUP sites, %d inversion sites", len(vcf_paths), n_sites, n_inv)
-    return n_sites + n_inv
+    logger.info("merge: %d input VCFs -> %d DEL/DUP sites, %d inversion sites, %d insertion sites",
+                len(vcf_paths), n_sites, n_inv, n_ins)
+    return n_sites + n_inv + n_ins

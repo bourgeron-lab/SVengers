@@ -45,7 +45,8 @@ at 0.6-0.75 of the cohort, below ``carrier_frac_max``.
   86 % (DUP) below 1 kb, 10 % and 24 % above.
 
 Two trio flags (with a pedigree, autosomes only; a trio counts at a site when
-the three are genotyped with GQ >= ``trio_min_gq``):
+the three are genotyped with GQ >= ``trio_min_gq``; RQ, the quality of the
+carrier status, at insertion sites, see ``ins.genotype``):
 
 - ``LowTransmission``: among the trios with one heterozygous parent and the
   other 0/0 (INFO TR_OPP), the child carries in < ``low_transmission`` of
@@ -343,7 +344,8 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
         ("GT", "1", "String", "Genotype"),
         ("GQ", "1", "Integer", "Genotype quality"),
         ("RQ", "1", "Integer", "Reference quality: phred of the event being present, from the likelihood "
-         "alone (flat genotype prior); the de novo check reads a parent's 0/0 at min(GQ, RQ)"),
+         "alone (flat genotype prior); the de novo check reads a parent's 0/0 at min(GQ, RQ). "
+         "Insertions: at a carrier, phred of 0/0 (the carrier status's quality, read by the trio checks)"),
         ("CN", "1", "Integer", "Integer copy number"),
         ("RD", "1", "Float", "Mean copy ratio"),
         ("PE", "1", "Integer", "Discordant pairs"),
@@ -595,8 +597,11 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
 
             if len(tc) and not sex_contig:
                 gc, gf, gm = col_nalt[tc], col_nalt[tf], col_nalt[tm]
+                # insertions: the carrier status's quality (RQ), their GQ also
+                # weighs 0/1 against 1/1, which their reads barely separate
+                q = blk["rq"][j] if svtype == "INS" else col_gq
                 ok = ((gc >= 0) & (gf >= 0) & (gm >= 0)
-                      & (np.minimum(np.minimum(col_gq[tc], col_gq[tf]), col_gq[tm])
+                      & (np.minimum(np.minimum(q[tc], q[tf]), q[tm])
                          >= trio["trio_min_gq"]))
                 opp = ok & (((gf == 1) & (gm == 0)) | ((gf == 0) & (gm == 1)))
                 n_opp, n_tr = int(opp.sum()), int((opp & (gc > 0)).sum())

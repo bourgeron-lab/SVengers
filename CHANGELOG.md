@@ -154,6 +154,23 @@ now uploads `dist/svengers-*` only.
 - CI on `dev/**` branches, uv-locked tests on Python 3.11 and 3.13; golden-output test on a
   simulated trio (`tests/test_golden.py`); `svengers.report` split into modules (pure move);
   one-command benchmark (`workflows/benchmark/`).
+- **Insertions** (M3, plan item 5.1): `svengers.ins` calls insertions of ≥ 50 bp from the
+  evidence store, no CRAM. A candidate is a pileup of left clips and the next pileup of
+  right clips at most 100 bp after it, kept on allele fraction (clipped / (clipped + 2 ×
+  `ref/span` reads), `InsLowAF` below 0.25), clip agreement (shared 13-mers, ≥ 0.6 on both
+  sides) and length (clips that rejoin the reference, else the longest clip as a lower
+  bound, `INS_LEN_MIN`). Genotype: beta-binomial (0.03 / 0.50 / 0.95, overdispersion 0.1)
+  fit on HG002's true insertions. `filter` writes them as `<INS>` among the other records
+  (`[filter] call_insertions`, on by default, needs `[reference] fasta`; ~3 min of one core
+  per genome); `merge` clusters PASS insertions within 50 bp into `svengers_ins_site_N`
+  (median `SVLEN`); `genotype` measures them in every sample (`InsGenotyper`). HG002
+  (GIAB v5.0q, matching by position): precision 0.650, recall 0.187, F1 0.291, genotype
+  concordance 0.726 (Manta `INS`: 0.990, 0.112, 0.202, 0.717). 30 trios: transmission 0.49,
+  Mendelian-violation rate 0.10. A heterozygous insertion's GQ stays below ~20 (0/1 and 1/1
+  overlap), so `RQ` is the quality of the carrier status at insertion sites (phred of 0/0
+  at a carrier) and the trio checks of `cohort-filter` and `ped-annotate` read it there: at
+  `RQ` ≥ 20 in the 30 trios, violation 0.010, ~2 apparent de novo per child, transmission
+  0.34; 2 sites `LowTransmission`, 2 confident de novo. Tests: `tests/test_ins.py`.
 
 ## Unreleased (2.8.1)
 

@@ -1,5 +1,6 @@
 ##ALT=<ID=DEL,Description="Deletion">
 ##ALT=<ID=DUP,Description="Duplication">
+##ALT=<ID=INS,Description="Insertion">
 ##ALT=<ID=INV,Description="Inversion">
 ##FILTER=<ID=CNDiscordant,Description="Copy number of >= 0.5 of the carriers contradicts the SV type">
 ##FILTER=<ID=ChrYNoDepth,Description="chrY outside the PARs: shorter than one depth bin, or the copy number of fewer than half of the carriers supports the SV type (junction-only call in the Y repeats)">
@@ -16,7 +17,7 @@
 ##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
 ##FORMAT=<ID=PE,Number=1,Type=Integer,Description="Discordant pairs">
 ##FORMAT=<ID=RD,Number=1,Type=Float,Description="Mean copy ratio">
-##FORMAT=<ID=RQ,Number=1,Type=Integer,Description="Reference quality: phred of the event being present, from the likelihood alone (flat genotype prior); the de novo check reads a parent's 0/0 at min(GQ, RQ)">
+##FORMAT=<ID=RQ,Number=1,Type=Integer,Description="Reference quality: phred of the event being present, from the likelihood alone (flat genotype prior); the de novo check reads a parent's 0/0 at min(GQ, RQ). Insertions: at a carrier, phred of 0/0 (the carrier status's quality, read by the trio checks)">
 ##FORMAT=<ID=SR,Number=1,Type=Integer,Description="Split reads">
 ##INFO=<ID=AC,Number=A,Type=Integer,Description="Alternate allele count">
 ##INFO=<ID=AF,Number=A,Type=Float,Description="Alternate allele frequency">
