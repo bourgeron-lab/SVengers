@@ -95,6 +95,34 @@ def test_short_insertion_gets_its_length_from_rejoining_clips(tmp_path):
     assert len(calls) == 1 and not calls[0].length_min and abs(calls[0].length - 60) <= 2
 
 
+def _rc(s):
+    return s.translate(bytes.maketrans(b"ACGT", b"TGCA"))[::-1]
+
+
+def test_alu_insertion_gets_its_length_from_the_consensus(tmp_path):
+    """Clips (<= 90 bp) shorter than the Alu: mapped to the AluY consensus, both orientations, full
+    length or 5'-truncated; the length includes the target-site duplication."""
+    body = ins.ALUY.rstrip("A").encode()
+    ref = _ref()
+    for k, (alu, size) in enumerate([
+        (body + b"A" * 25, 281 + 25),                 # full length, poly-A 25
+        (_rc(body + b"A" * 15), 281 + 15),            # reverse complement, poly-T 15
+        (body[100:] + b"A" * 20, 181 + 20),           # 5'-truncated by 100 bp
+    ]):
+        st = _store(tmp_path, _clips(ref, alu, tsd=12), name=f"S{k}")
+        (c,) = ins.scan_sample(st, _fasta(tmp_path, ref), [CONTIG])
+        assert c.length_alu and not c.length_min and abs(c.length - (size + 12)) <= 3, (k, c.length)
+
+
+def test_alu_length_needs_the_5prime_end():
+    body = ins.ALUY.rstrip("A").encode()
+    polya_side = [(encode(body[-60:] + b"A" * 20), 0)]   # left clips: Alu 3' end and poly-A
+    novel = [(encode(_seq(80, 9)), 0)]
+    assert ins.alu_length(novel, polya_side) == -1      # the right clips do not read the Alu 5' end
+    assert ins.alu_length(novel, novel) == -1
+    assert ins.alu_length([(encode(body[:80]), 0)], []) == 281 + ins.ALU_POLYA
+
+
 def test_small_insertion_and_noise_are_not_reported(tmp_path):
     ref = _ref()
     fa = _fasta(tmp_path, ref)

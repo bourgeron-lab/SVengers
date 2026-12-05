@@ -154,6 +154,14 @@ now uploads `dist/svengers-*` only.
 - CI on `dev/**` branches, uv-locked tests on Python 3.11 and 3.13; golden-output test on a
   simulated trio (`tests/test_golden.py`); `svengers.report` split into modules (pure move);
   one-command benchmark (`workflows/benchmark/`).
+- **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
+  lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
+  DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A
+  from the other, `SVLEN` = body − truncation + poly-A + target-site duplication, new flag
+  `INS_LEN_ALU`. Sizing only: no new calls, no mobile-element type, no L1/SVA (MEGAnE calls
+  mobile elements in ghfc-ngs). HG002: 796 calls get a length within 30 % of the truth, 6
+  lose it. Platinum (`--pctsize 0.7`): insertion precision 0.211 → 0.325, recall 0.103 →
+  0.164, F1 over all types 0.308 → 0.346. Tests: `tests/test_ins.py`.
 - **Insertions** (M3, plan item 5.1): `svengers.ins` calls insertions of ≥ 50 bp from the
   evidence store, no CRAM. A candidate is a pileup of left clips and the next pileup of
   right clips at most 100 bp after it, kept on allele fraction (clipped / (clipped + 2 ×
