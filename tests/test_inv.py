@@ -93,6 +93,18 @@ def test_reciprocal_inversion_is_called_and_passes(tmp_path):
     assert c.sr_j1 > 0 and c.sr_j2 > 0 and c.pe_j1 == 5 and c.pe_j2 == 5
 
 
+def test_few_pairs_for_the_coverage_are_filtered(tmp_path):
+    """The same 10 pairs pass at 30x and fail at 120x (under MIN_PE_PER_COV x coverage): a heterozygous
+    inversion gives PE_HET x coverage pairs, so a fixed count means less the deeper the genome."""
+    ref = _ref()
+    calls = inv.scan_contig(_store(tmp_path, _clips(ref), _pairs()), CONTIG, ref)
+    call = next(c for c in calls if (c.start, c.end) == (A, B))
+    inv.apply_filters([call], 30.0)
+    assert call.filters == []
+    inv.apply_filters([call], 120.0)
+    assert call.filters == ["InvLowPairs"]
+
+
 def test_weak_single_junction_is_filtered(tmp_path):
     """One junction, 4 verified clips and one pair: under SINGLE_SR / SINGLE_PE (a single clip per
     pileup makes no junction at all: JUNCTION_MIN_SR)."""
