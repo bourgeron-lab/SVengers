@@ -754,9 +754,12 @@ inheritance at a rate of 0.10, against 0.18 (DEL), 0.20 (DUP) and 0.43 (INV) for
 30 trios in a 2,670-genome cohort run, counted the same way (no quality threshold). Most
 violations are apparent de novo, ~2,800 per child. With `RQ` ≥ 20 in all three members,
 4 % of these trio-sites remain (7.5 times as many as with `GQ` ≥ 20); they violate at a rate
-of 0.010, ~2 apparent de novo per child, but are inherited at a rate of 0.34 only: a
-parent's confident carrier status is at times clip noise (1.8 % of HG002's 0/0 insertion
-sites reach a carrier `RQ` ≥ 20). `cohort-filter` flags 2 insertion sites
+of 0.010, ~2 apparent de novo per child, and are inherited at a rate of 0.34. That rate
+is a bias of the gate: a carrier reaches `RQ` ≥ 20 about half as often as a 0/0 (on HG002,
+27 % of true insertions against 51 % of 0/0 sites), so requiring it of the child keeps
+untransmitted alleles preferentially; gated on the parents alone, the rate is 0.58 (the
+child's clip noise then counts as transmission). A noise level fit per site over the
+cohort does not change it (0.33) and costs concordance. `cohort-filter` flags 2 insertion sites
 `LowTransmission` and none `DeNovoExcess`; `ped-annotate` finds 2 confident de novo
 insertions in the 30 children (17 genotype-only, 36 weak).
 
