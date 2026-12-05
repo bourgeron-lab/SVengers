@@ -289,10 +289,20 @@ def measure(ev: ContigEvidence, pos: int) -> dict:
     return out
 
 
-def genotype(ev: dict) -> tuple[str, int, int, float]:
+def _phred(p_wrong: float) -> int:
+    return int(min(99, round(-10 * np.log10(max(p_wrong, 1e-10)))))
+
+
+def genotype(ev: dict, carrier: bool = False) -> tuple[str, int, int, float]:
     """(GT, GQ, RQ, AF) of one sample at an insertion: clipped reads n out of n + 2 x spanning reads,
-    beta-binomial with mean P_NOISE / P_HET / P_HOM and overdispersion RHO (flat prior). GQ: phred of
-    the other genotypes' posterior; RQ: phred confidence in 0/0 (a parent's 0/0 in the de novo check)."""
+    beta-binomial with mean P_NOISE / P_HET / P_HOM and overdispersion RHO (flat prior).
+
+    GQ: phred of the other genotypes' posterior. 0/1 and 1/1 overlap (HG002 true insertions: allele
+    fraction 0.33-0.72 at 0/1, 0.57-1.0 at 1/1), so a carrier's GQ stays below ~20 however many reads
+    support it. RQ: the quality of the carrier status alone, phred of P(carrier) at a 0/0 (as for the
+    other SV types: a parent's 0/0 in the de novo check) and of P(0/0) at a carrier; the trio checks
+    read it at insertion sites. ``carrier``: a sample whose own call nominated the site keeps its best
+    non-reference genotype (GQ among 0/1 and 1/1)."""
     from scipy.special import betaln
 
     n = ev["n_l"] + ev["n_r"]
@@ -303,8 +313,11 @@ def genotype(ev: dict) -> tuple[str, int, int, float]:
     post = np.exp(ll - ll.max())
     post /= post.sum()
     g = int(np.argmax(post))
-    gq = int(min(99, round(-10 * np.log10(max(1 - post[g], 1e-10)))))
-    rq = int(min(99, round(-10 * np.log10(max(1 - post[0], 1e-10)))))
+    gq = _phred(1 - post[g])
+    if g == 0 and carrier:
+        g = 1 + int(np.argmax(post[1:]))
+        gq = _phred(1 - post[g] / max(post[1] + post[2], 1e-300))
+    rq = _phred(post[0]) if g else _phred(1 - post[0])
     return ("0/0", "0/1", "1/1")[g], gq, rq, allele_fraction(n, ev["span"])
 
 
@@ -325,10 +338,8 @@ def scan_sample(store, fasta: str, contigs: list[str] | None = None) -> list[Ins
             ref = encode(fa.fetch(c).upper().encode())
             ev = ContigEvidence(store, c)
             calls = scan_contig(ev, c, ref)
-            for v in calls:
-                v.gt, v.gq, _rq, _af = genotype(measure(ev, v.pos))
-                if v.gt == "0/0":
-                    v.gt = "0/1"   # found by the scan: carrier
+            for v in calls:   # found by the scan: carriers
+                v.gt, v.gq, _rq, _af = genotype(measure(ev, v.pos), carrier=True)
             out += calls
     apply_filters(out)
     return out

@@ -17,7 +17,9 @@ A parent's 0/0 is read at min(GQ, RQ). RQ (FORMAT, cohort genotyper) is the
 reference quality from the likelihood alone, with a flat genotype prior: a
 parent with no junction read at a 200 bp deletion gets GQ ~45 from the het
 prior (1e-4) but RQ ~10, since ~2 split reads were expected; the de novo is
-then ``denovo_lowconf``. Large events keep their RQ from depth.
+then ``denovo_lowconf``. Large events keep their RQ from depth. At insertion
+sites every genotype is read at RQ, the quality of the carrier status: a
+carrier's GQ stays below ~20 there, 0/1 and 1/1 overlapping (``ins.genotype``).
 
 De novo and the child's own call. The cohort genotyper force-genotypes every
 site in every sample, so a child can come out a carrier at a site other
@@ -139,10 +141,14 @@ def _gt_of(rec, sample: str) -> tuple[tuple[int, ...] | None, int]:
     if fmt.get("FT") not in ("PASS", ".", "", None):
         return None, 0    # FORMAT/FT (WeakSupport): no support of its own, read as missing
     gq = int(fmt.get("GQ") or 0)
-    if not any(gt):
+    rq = fmt.get("RQ") if "RQ" in rec.format else None
+    if rq is not None and rec.info.get("SVTYPE") == "INS":
+        # an insertion's GQ also weighs 0/1 against 1/1, which its reads barely
+        # separate; its RQ is the quality of the carrier status (ins.genotype)
+        gq = int(rq)
+    elif not any(gt):
         # a 0/0 is only as sure as the data make it: the het prior alone gives
         # GQ ~45 to a parent with no junction read at a small deletion
-        rq = fmt.get("RQ") if "RQ" in rec.format else None
         if rq is not None:
             gq = min(gq, int(rq))
     return tuple(gt), gq

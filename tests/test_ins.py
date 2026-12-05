@@ -126,6 +126,20 @@ def test_genotype_follows_the_evidence():
     assert ins.genotype({"n_l": 12, "n_r": 12, "span": 1})[0] == "1/1"
 
 
+def test_rq_is_the_quality_of_the_carrier_status():
+    # a well-supported het: unsure between 0/1 and 1/1 (low GQ), sure it is a carrier (high RQ)
+    gt, gq, rq, _ = ins.genotype({"n_l": 8, "n_r": 8, "span": 10})
+    assert gt == "0/1" and gq < 20 <= rq
+    gt, gq, rq, _ = ins.genotype({"n_l": 12, "n_r": 12, "span": 5})
+    assert gq < 10 and rq >= 30
+    # a 0/0: RQ is the confidence in 0/0, as for the other SV types
+    gt, gq, rq, _ = ins.genotype({"n_l": 0, "n_r": 0, "span": 15})
+    assert gt == "0/0" and rq == gq >= 30
+    # a sample whose own call nominated the site keeps a carrier genotype, with a low RQ
+    gt, gq, rq, _ = ins.genotype({"n_l": 0, "n_r": 1, "span": 20}, carrier=True)
+    assert gt in ("0/1", "1/1") and rq < 10
+
+
 def test_vcf_round_trip_merge_and_forced_genotype(tmp_path):
     ref = _ref()
     fa = _fasta(tmp_path, ref)
@@ -175,3 +189,56 @@ def test_ins_site_record_is_a_point():
     hdr.add_line('##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="l">')
     rec = sv_record(hdr, CONTIG, P, P + 1, "INS", svlen=250)
     assert rec.pos == P and rec.stop == P and rec.info["SVLEN"] == 250 and span(rec) == (P, P + 1)
+
+
+def test_trio_checks_read_rq_at_insertion_sites(tmp_path):
+    """Insertion genotypes have GQ < 20 (0/1 against 1/1) but a confident carrier status (RQ): the
+    trio gate of cohort-filter and ped-annotate's de novo read RQ there, GQ at the other SV types."""
+    import csv
+
+    from svengers.cohort.genotyper import GENOTYPE_COLUMNS
+    from svengers.cohort.mendel import _gt_of
+    from svengers.cohort.metrics import run_cohort_filter
+    from svengers.ped import parse_ped
+    from svengers.vcfout import add_coords_line
+
+    fams = range(10)
+    (tmp_path / "ped.tsv").write_text("".join(
+        f"F{k}\tP{k}\t0\t0\t1\t1\nF{k}\tM{k}\t0\t0\t2\t1\nF{k}\tC{k}\tP{k}\tM{k}\t1\t2\n" for k in fams))
+    samples = [f"{r}{k}" for k in fams for r in "PMC"]
+    # fathers 0/1, no child carries: LowTransmission when the trios count
+    sites = [("I", "chr22", 2_000_000, 2_000_001, "INS"), ("D", "chr22", 3_000_000, 3_005_000, "DUP")]
+    hdr = pysam.VariantHeader()
+    hdr.contigs.add("chr22", length=50_818_468)
+    for t in ("INS", "DUP"):
+        hdr.add_line(f'##ALT=<ID={t},Description="{t}">')
+    add_coords_line(hdr)
+    for k, n, t in (("SVTYPE", "1", "String"), ("SVLEN", "1", "Integer"), ("END", "1", "Integer"),
+                    ("NSAMPLES", "1", "Integer")):
+        hdr.info.add(k, n, t, k)
+    with pysam.VariantFile(str(tmp_path / "sites.vcf.gz"), "wz", header=hdr) as out:
+        for sid, contig, start, end, svtype in sites:
+            rec = sv_record(out, contig, start, end, svtype, sid, svlen=300 if svtype == "INS" else 0)
+            rec.info["NSAMPLES"] = 10
+            out.write(rec)
+    pysam.tabix_index(str(tmp_path / "sites.vcf.gz"), preset="vcf", force=True)
+    gt_paths = []
+    for smp in samples:
+        path = tmp_path / f"{smp}.gt.tsv"
+        c = smp[0] == "P"
+        with open(path, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
+            w.writeheader()
+            for sid, contig, start, end, svtype in sites:
+                w.writerow({"site_id": sid, "contig": contig, "start": start, "end": end, "svtype": svtype,
+                            "sample": smp, "gt": "0/1" if c else "0/0", "gq": 15,
+                            "cn": -1 if svtype == "INS" else (3 if c else 2),
+                            "rd": "" if svtype == "INS" else (1.5 if c else 1.0), "pe": 4 if c else 0,
+                            "sr": 12 if c else 0, "cig": 0, "baf_n": 0, "own": 0, "rq": 40})
+        gt_paths.append(path)
+    run_cohort_filter(tmp_path / "sites.vcf.gz", gt_paths, tmp_path / "c.vcf.gz",
+                      pedigree=parse_ped(tmp_path / "ped.tsv"))
+    out = {r.id: r for r in pysam.VariantFile(str(tmp_path / "c.vcf.gz"))}
+    assert list(out["I"].filter.keys()) == ["LowTransmission"] and out["I"].info["TR_OPP"] == 10
+    assert list(out["D"].filter.keys()) == ["PASS"] and out["D"].info["TR_OPP"] == 0   # GQ 15 < 20
+    assert _gt_of(out["I"], "P0") == ((0, 1), 40) and _gt_of(out["D"], "P0") == ((0, 1), 15)

@@ -321,8 +321,8 @@ class InvGenotyper:
 
 class InsGenotyper:
     """Insertion sites: the sample's clips and reference reads at the site (svengers.ins.measure),
-    genotyped by ins.genotype. A sample whose own passing call nominated the site and comes out
-    0/0 reports 0/1."""
+    genotyped by ins.genotype. A sample whose own passing call nominated the site keeps its best
+    non-reference genotype. RQ is the quality of the carrier status (see ins.genotype)."""
 
     def __init__(self, store: EvidenceStore):
         self.store = store
@@ -336,9 +336,7 @@ class InsGenotyper:
             self._ev = ins.ContigEvidence(self.store, contig)
             self._contig = contig
         ev = ins.measure(self._ev, start)
-        gt, gq, rq, _af = ins.genotype(ev)
-        if gt == "0/0" and own:
-            gt = "0/1"
+        gt, gq, rq, _af = ins.genotype(ev, carrier=own)
         return {
             "site_id": site_id, "contig": contig, "start": start, "end": end,
             "svtype": "INS", "sample": self.store.sample,
