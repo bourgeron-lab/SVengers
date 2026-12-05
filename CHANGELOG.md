@@ -166,6 +166,21 @@ now uploads `dist/svengers-*` only.
   deletions are a filter question, not a genotype one, and letting the Hardy-Weinberg
   posterior decide the forced genotypes doubled the PASS DEL sites (fewer carriers' clips
   for `UnverifiedJunction`).
+- **Inversion pair floor** (M3, cohort inversion sites): new per-sample FILTER `InvLowPairs`
+  on inversions with fewer same-strand pairs (both junctions) than 0.125× the coverage, half
+  of what a heterozygous inversion gives. dataset_paper had 111,806 PASS inversion sites, more
+  than PASS deletions: mostly private imprecise calls at 3-4 pairs, whose number per genome
+  grew with coverage because the pair thresholds are counts; a carrier child broke Mendelian
+  inheritance at 85-96 % of its imprecise calls under the floor. Platinum: inversion calls
+  297 → 234, Truvari precision 0.354 → 0.423, recall 0.416 → 0.410; other types unchanged.
+  dataset_paper (the rule applied to the 2,670 filtered VCFs, then merge, genotype and
+  cohort-filter): PASS inversions per genome 249 → 214 (median), PASS inversion sites
+  111,806 → 53,839, violation at their child-carrier trio-sites 0.61 → 0.51, de novo
+  inversions 18,520 → 6,864 (confirmed 9,906 → 2,357); DEL/DUP unchanged. Cohort gate OK
+  (MVR median 0.0216 → 0.0234: 59,000 fewer sites in its denominator). Tests:
+  `tests/test_inv.py`.
+- **Benchmark**: `rg_sample` in the job library reads the whole BAM header (`grep -m1` made
+  samtools exit on SIGPIPE, 141 under `pipefail`; two Platinum jobs failed this way).
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

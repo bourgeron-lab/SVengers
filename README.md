@@ -702,6 +702,21 @@ there (a dispersed inverted duplication), not an inversion. A true inversion oft
 single junction, the other lying in the repeat that mediated it, hence the strong-single
 exemption.
 
+`InvLowPairs` (v3.0): fewer same-strand pairs, both junctions together, than 0.125× the
+coverage, half of what a heterozygous inversion gives (`PE_HET` below). The other pair
+thresholds are counts, so in a deeper genome the same 3-4 pairs are a smaller share of what
+a real inversion would give, and PASS inversions per genome grew with coverage (Spearman
+0.5 on dataset_paper, 34-49×). On the children of 665 dataset_paper trios, PASS calls under the
+floor broke Mendelian inheritance 85-96 % of the time (imprecise) and 54-73 % (precise),
+against 6-14 % and ≤ 5 % above 0.3×. The floor applies to precise calls too: on Platinum the
+precise calls under it with ≥ 10 verified clips were 31 with 2 true, although in trios they
+look inherited (5 % violation; the trio test cannot see an artifact the parents share).
+Platinum: inversion calls 297 → 234, Truvari precision 0.354 → 0.423, recall 0.416 →
+0.410 (dysgu 0.342, 0.466). dataset_paper: PASS inversions per genome 249 → 214 (median),
+PASS inversion sites 111,806 → 53,839, de novo inversions in 665 children 18,520 → 6,864.
+Still open: two-thirds of the remaining PASS sites are private imprecise calls, and a carrier
+child breaks inheritance at 65 % of them.
+
 The genotype counts the verified clips at the two breakpoints (uncapped, within 30 bp):
 a homozygous inversion is crossed at its two junctions by E = 2 × coverage ×
 (read length − 50) / read length reads with a verifiable clip, and the observed medians are

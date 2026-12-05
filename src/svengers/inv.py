@@ -58,6 +58,7 @@ MIN_SR = 2                 # verified clips of a precise PASS call (both junctio
 JUNCTION_PE = 3            # pairs that alone support a junction
 MIN_MAPQ = 30.0            # mean MAPQ of the support
 MAX_PE_PER_COV = 3.0       # more pairs than this x coverage: a repeat, not one inversion
+MIN_PE_PER_COV = 0.125     # fewer pairs (both junctions) than this x coverage: noise (PE_HET / 2; see apply_filters)
 SINGLE_SR = 5              # one junction alone passes with this many verified clips ...
 SINGLE_PE = 3              # ... and pairs (v7; NA12878 dev: true inversions with one visible junction)
 SINGLE_PE_IMPRECISE = 4    # an imprecise call with one junction passes with this many pairs ...
@@ -433,6 +434,12 @@ def apply_filters(calls: list[Inversion], coverage: float, annot=None) -> None:
             f.append("InvLowMapQ")
         if coverage > 0 and inv.pe_j1 + inv.pe_j2 > MAX_PE_PER_COV * coverage:
             f.append("InvHighPairDepth")
+        # The pair thresholds above are counts, but a heterozygous inversion gives PE_HET x coverage pairs,
+        # so 4 pairs mean less the deeper the genome. dataset_paper trios: children's PASS calls under
+        # 0.125x coverage break Mendel 0.85-0.96 (imprecise) and 0.54-0.73 (precise); on Platinum the
+        # floor removes 63 calls, 2 of them true.
+        if coverage > 0 and inv.pe_j1 + inv.pe_j2 < MIN_PE_PER_COV * coverage:
+            f.append("InvLowPairs")
         if annot is not None:
             ca = annot.annotate(inv.contig, max(inv.start - BP_WIN, 0), inv.start + BP_WIN)
             cb = annot.annotate(inv.contig, max(inv.end - BP_WIN, 0), inv.end + BP_WIN)
@@ -506,6 +513,7 @@ def header_lines() -> list[str]:
         '##FILTER=<ID=InvLowSupport,Description="Inversion: fewer than %d verified clips (precise) or %d pairs on a junction (imprecise)">' % (MIN_SR, JUNCTION_PE),
         '##FILTER=<ID=InvLowMapQ,Description="Inversion: mean MAPQ of the support below %g">' % MIN_MAPQ,
         '##FILTER=<ID=InvHighPairDepth,Description="Inversion: more same-strand pairs than %g x coverage (repeat)">' % MAX_PE_PER_COV,
+        '##FILTER=<ID=InvLowPairs,Description="Inversion: fewer same-strand pairs (both junctions) than %g x coverage">' % MIN_PE_PER_COV,
         '##FILTER=<ID=InvRepeat,Description="Inversion: a breakpoint in the exclude track, or both in segmental duplications">',
         '##FILTER=<ID=InvOneJunction,Description="Inversion: one junction only, weakly supported (< %d clips or < %d pairs)">' % (SINGLE_SR, SINGLE_PE),
         '##FILTER=<ID=InvInsertion,Description="One junction of an inverted insertion (the other junction shares only one breakpoint)">',
