@@ -7,6 +7,7 @@
 ##FILTER=<ID=CohortArtifact,Description="High-frequency or genotype-discordant recurrent locus">
 ##FILTER=<ID=CommonRef,Description="Matching site carried by >= 0.5 of the reference cohort (--known-sites)">
 ##FILTER=<ID=DeNovoExcess,Description=">= 3 carrier children with both parents 0/0 and no depth support, >= 0.5 of the carrier children (DN_NODEPTH)">
+##FILTER=<ID=ForcedOnly,Description="Every call that nominated the site was non-reference only through filter's PASS forcing (FORCED_FRAC = 1: 0/0 by the genotype prior alone, INFO/NONREF_GT)">
 ##FILTER=<ID=HighCarrierFrac,Description="Carried by >= 0.85 of the genotyped samples (reference/mappability artifact)">
 ##FILTER=<ID=LowTransmission,Description="Transmitted to < 0.2 of the children of a heterozygous x 0/0 couple, over >= 10 such trios (TR_OPP, TR_RATE)">
 ##FILTER=<ID=PASS,Description="All filters passed">
@@ -29,6 +30,7 @@
 ##INFO=<ID=DN_TRIO,Number=1,Type=Integer,Description="Carrier children (trio GQ >= 20) whose parents are both 0/0 (autosomes)">
 ##INFO=<ID=EM_AF,Number=1,Type=Float,Description="Alt-allele frequency the per-site genotype priors used (EM over the genotype likelihoods of every sample; GT/GQ are posteriors at Hardy-Weinberg priors)">
 ##INFO=<ID=END,Number=1,Type=Integer,Description="End position">
+##INFO=<ID=FORCED_FRAC,Number=1,Type=Float,Description="Fraction of members whose non-reference genotype came from filter's PASS forcing (INFO/NONREF_GT of the single-sample call: 0/0 by the genotype prior alone)">
 ##INFO=<ID=GTR_DISC,Number=1,Type=Float,Description="Absolute discordance between nominating-sample count and re-genotyped carriers (only the 'fewer carriers than nominations' direction is flagged)">
 ##INFO=<ID=HWE_P,Number=1,Type=Float,Description="Founder Hardy-Weinberg exact p-value">
 ##INFO=<ID=JUNC_FRAC,Number=1,Type=Float,Description="Fraction of members with junction evidence (SOURCE BOTH or JUNCTION)">

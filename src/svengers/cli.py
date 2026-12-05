@@ -534,6 +534,10 @@ def cohort_filter(
         True, "--hwe-priors/--no-hwe-priors",
         help="Re-weigh GT/GQ with per-site Hardy-Weinberg priors at the site's EM allele frequency (tables with genotype likelihoods); below 50 samples, at the frequency of the matching --known-sites site instead (INFO PRIOR_AF); off: the per-sample genotypes as they are",
     ),
+    forced_only: bool = typer.Option(
+        True, "--forced-only/--no-forced-only",
+        help="ForcedOnly: flag sites whose every nominating call was non-reference only through filter's PASS forcing (sites INFO FORCED_FRAC = 1; sites merged before 3.0 lack it)",
+    ),
     verify_max_frac: float = typer.Option(
         0.05, help="UnverifiedJunction: flag a DEL site when at most this fraction of its carriers' clips continue across the deletion (0 disables; tables with the srv column)"
     ),
@@ -580,7 +584,7 @@ def cohort_filter(
             "denovo_rd_del": denovo_rd_del, "denovo_rd_dup": denovo_rd_dup,
             "verify_max_frac": verify_max_frac, "verify_max_size": verify_max_size,
             "verify_min_clips": verify_min_clips, "verify_max_spread": verify_max_spread,
-            "verify_min_precise": verify_min_precise,
+            "verify_min_precise": verify_min_precise, "forced_only": forced_only,
         },
         jobs=resolve_jobs(jobs), mmap=mmap, hwe_priors=hwe_priors,
     )
@@ -590,7 +594,7 @@ def cohort_filter(
         f"{counts['high_carrier']} HighCarrierFrac, {counts['cn_discordant']} CNDiscordant, "
         f"{counts['common_ref']} CommonRef, {counts['chry_no_depth']} ChrYNoDepth, "
         f"{counts['low_transmission']} LowTransmission, {counts['denovo_excess']} DeNovoExcess, "
-        f"{counts['unverified']} UnverifiedJunction; {counts['ref_priors']} sites at reference-cohort priors -> {out}"
+        f"{counts['unverified']} UnverifiedJunction, {counts['forced_only']} ForcedOnly; {counts['ref_priors']} sites at reference-cohort priors -> {out}"
     )
 
 

@@ -154,6 +154,18 @@ now uploads `dist/svengers-*` only.
 - CI on `dev/**` branches, uv-locked tests on Python 3.11 and 3.13; golden-output test on a
   simulated trio (`tests/test_golden.py`); `svengers.report` split into modules (pure move);
   one-command benchmark (`workflows/benchmark/`).
+- **ForcedOnly cohort sites** (M3, plan item 4.3c): `merge` writes `FORCED_FRAC`, the
+  share of a site's members whose genotype `filter` forced to non-reference (`INFO/NONREF_GT`:
+  0/0 by the genotype prior alone), and `cohort-filter` flags `ForcedOnly` where all of
+  them were (`--no-forced-only` to turn off). Site lists and IDs are unchanged (same digest),
+  so existing genotype tables are reused. dataset_paper (M3 run, 2,670 genomes): PASS DEL
+  sites 69,588 → 47,154, DUP 17,088 → 14,128; a carrier child violated Mendelian
+  inheritance at 58 % of the removed sites (50 bp-1 kb). Cohort gate OK; de novo DEL
+  5,841 → 5,593, confirmed de novo DEL 147 → 140, MVR and transmission unchanged. The
+  per-sample forcing stays: on Platinum Truvari scores 0/0 calls, so its weak PASS
+  deletions are a filter question, not a genotype one, and letting the Hardy-Weinberg
+  posterior decide the forced genotypes doubled the PASS DEL sites (fewer carriers' clips
+  for `UnverifiedJunction`).
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A
