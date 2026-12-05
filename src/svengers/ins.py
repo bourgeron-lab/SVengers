@@ -20,8 +20,10 @@ a - LEFT_SLACK <= b <= a + MAX_GAP. Each is then checked, cheapest first:
   the same inserted bases, noise clips do not;
 - length: a clip that rejoins the reference (a 13-mer unique within REJOIN_WIN bp of the
   pileup, found within REJOIN_TOL bp of it) gives the inserted length; otherwise the
-  longest clip is a lower bound (INFO/INS_LEN_MIN). Shorter than MIN_LEN: a small
-  insertion, not reported (most agreeing candidates are real 10-49 bp insertions).
+  longest clip is a lower bound (INFO/INS_LEN_MIN), unless the clips map to the AluY
+  consensus (alu_length, INFO/INS_LEN_ALU; sizing only, mobile elements are MEGAnE's).
+  Shorter than MIN_LEN: a small insertion, not reported (most agreeing candidates are
+  real 10-49 bp insertions).
 
 HG002 (GIAB v5.0q, 17,377 insertions >= 50 bp in the benchmark regions; a call is right
 within 50 bp of one): agreement + length + AF >= 0.25 within 100 bp, precision 0.61,
@@ -64,6 +66,15 @@ MEASURE_TOL = 10        # forced genotyping: left clips this close to the site
 # HG002 true insertions: AF median 0.44 at 0/1 (quartiles 0.33-0.72), 0.85 at 1/1 (0.57-1.0); these values
 # give the best genotype concordance (0.73; binomial 0.30/0.85: 0.70) and GQs that are not overconfident
 P_NOISE, P_HET, P_HOM, RHO = 0.03, 0.50, 0.95, 0.10
+# Alu insertions are ~300 bp, longer than the clips (75-100 bp): their length is a lower bound unless
+# the clips are mapped to the Alu consensus (alu_length). AluY, Dfam DF000000002.4 (release 4.0, CC0;
+# Storer et al., Mob DNA 2021), 311 bp with its poly-A tail
+ALUY = ("GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACGAGGTCAGGAGATCGAGACCATCCTGGCTAACACGGTGAAACCCCGTCTCTACTAA"
+        "AAATACAAAAAATTAGCCGGGCGTGGTGGCGGGCGCCTGTAGTCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATGGCGTGAACCCGGGAGGCGGAGCTTGCAGTGAGCCGAGATCGCGC"
+        "CACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+ALU_MIN_HITS = 3        # 13-mers of a clip on one diagonal of the consensus
+ALU_POLYA = 20          # poly-A length when no clip measures it (HG002 median 19)
+ALU_POLYA_MIN = -10     # a measured poly-A shorter than this: the clips do not fit an Alu
 
 _POW = 4 ** np.arange(KM - 1, -1, -1, dtype=np.int64)
 
@@ -79,6 +90,7 @@ class Insertion:
     agree_r: float = 0.0
     length: int = 0
     length_min: bool = False   # length is a lower bound (longest clip), not a rejoin
+    length_alu: bool = False   # length from the clips mapped to the Alu consensus (alu_length)
     n_rejoin: int = 0
     span: float = 0.0       # reference reads spanning the pileups
     af: float = 0.0
@@ -143,6 +155,72 @@ def rejoin(clip: np.ndarray, p: int, idx: dict[int, int], right: bool) -> int:
             return o - (x - p)
         return (n - (o + KM)) - (p - (x + KM))
     return -1
+
+
+_ALU: dict = {}
+
+
+def _alu_index() -> dict:
+    """{strand: {13-mer: consensus position}}: 13-mers found once in the AluY body (poly-A left out),
+    forward ("+") and on the reverse complement ("-", positions on the reverse complement)."""
+    if not _ALU:
+        f = encode(ALUY)
+        r = np.where(f < 4, 3 - f, 4)[::-1].copy()
+        body = len(ALUY.rstrip("A"))
+        for s, x, ok in (("+", f, lambda i: i + KM <= body), ("-", r, lambda i: i >= len(ALUY) - body)):
+            v = (np.lib.stride_tricks.sliding_window_view(x, KM).astype(np.int64) * _POW).sum(axis=1)
+            vals, n = np.unique(v, return_counts=True)
+            once = set(vals[n == 1].tolist())
+            _ALU[s] = {int(k): i for i, k in enumerate(v.tolist()) if k in once and ok(i)}
+    return _ALU
+
+
+def _alu_diagonals(clip: np.ndarray) -> dict[str, int]:
+    """{strand: diagonal (consensus position - clip offset)} of a clip with >= ALU_MIN_HITS 13-mers
+    within 2 of the median diagonal."""
+    if len(clip) < KM:
+        return {}
+    v = (np.lib.stride_tricks.sliding_window_view(clip, KM).astype(np.int64) * _POW).sum(axis=1).tolist()
+    out = {}
+    for s, idx in _alu_index().items():
+        d = np.array([idx[x] - k for k, x in enumerate(v) if x in idx], dtype=np.int64)
+        if len(d) >= ALU_MIN_HITS:
+            m = int(np.median(d))
+            if np.count_nonzero(np.abs(d - m) <= 2) >= ALU_MIN_HITS:
+                out[s] = m
+    return out
+
+
+def alu_length(right: list[tuple[np.ndarray, int]], left: list[tuple[np.ndarray, int]]) -> int:
+    """Inserted length of an Alu from its clips, or -1 (the clips do not map to the consensus, or
+    not the side carrying its 5' end).
+
+    ``right``: (clip, t) of left-flank reads, the clip starting at insertion offset t (pileup position
+    - b); ``left``: (clip, u) of right-flank reads, the clip ending u bases before the insertion's end
+    (a - pileup position). The strand most clips map to orients the Alu. The side reading its 5' end
+    gives the 5' truncation s5 (young Alus are mostly full length), the side reading its 3' end the
+    poly-A length pa (ALU_POLYA if no clip there maps); length = body - s5 + pa, the target-site
+    duplication not included. HG002, calls near a 280-350 bp insertion of the truth: median 1.00 of
+    the true length, all within 0.7 of it, against 2 % for the longest clip."""
+    dr = [(_alu_diagonals(c), len(c), t) for c, t in right]
+    dl = [(_alu_diagonals(c), len(c), u) for c, u in left]
+    votes = {s: sum(s in d for d, _, _ in dr + dl) for s in "+-"}
+    if not max(votes.values()):
+        return -1
+    n_alu, body = len(ALUY), len(ALUY.rstrip("A"))
+    if votes["+"] >= votes["-"]:   # Alu as in the consensus: 5' end in the right clips, poly-A in the left ones
+        v5 = [d["+"] - t for d, _, t in dr if "+" in d]
+        v3 = [n + u + d["+"] - body for d, n, u in dl if "+" in d]
+    else:                          # reverse complement: poly-T in the right clips, 5' end in the left ones
+        v3 = [n_alu - body - d["-"] + t for d, _, t in dr if "-" in d]
+        v5 = [n_alu - n - u - d["-"] for d, n, u in dl if "-" in d]
+    if not v5:
+        return -1
+    s5 = max(int(np.median(v5)), 0)
+    pa = int(np.median(v3)) if v3 else ALU_POLYA
+    if pa < ALU_POLYA_MIN:
+        return -1
+    return body - s5 + (pa if pa >= 0 else ALU_POLYA)
 
 
 def _pileups(pos: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -235,8 +313,9 @@ def scan_contig(ev: ContigEvidence, contig: str, ref: np.ndarray) -> list[Insert
         af = allele_fraction(n_l + n_r, span)
         if af < AF_KEEP:
             continue
-        L_ = [c for c in (ev.clip(i) for i in li[s0:e0][:CAP]) if len(c) >= MIN_CLIP_LEN]
-        R_ = [c for c in (ev.clip(i) for i in ri[rs[j]:re_[j]][:CAP]) if len(c) >= MIN_CLIP_LEN]
+        Li = [i for i in li[s0:e0][:CAP] if len(ev.clip(i)) >= MIN_CLIP_LEN]
+        Ri = [i for i in ri[rs[j]:re_[j]][:CAP] if len(ev.clip(i)) >= MIN_CLIP_LEN]
+        L_, R_ = [ev.clip(i) for i in Li], [ev.clip(i) for i in Ri]
         if len(L_) < MIN_CLIPS or len(R_) < MIN_CLIPS:
             continue
         agree_l, agree_r = agreement([kmers(c) for c in L_]), agreement([kmers(c) for c in R_])
@@ -255,10 +334,16 @@ def scan_contig(ev: ContigEvidence, contig: str, ref: np.ndarray) -> list[Insert
             length, length_min = max((n for t, n in zip(rj, lens, strict=True) if t < 1), default=0), True
             if length < MIN_LEN:
                 continue
+        length_alu = False
+        if length_min:   # longer than the clips: an Alu's length from the consensus
+            n_alu = alu_length([(ev.clip(i), int(ev.pos[i]) - b) for i in Ri],
+                               [(ev.clip(i), a - int(ev.pos[i])) for i in Li])
+            if n_alu >= 0 and n_alu + b - a > length:
+                length, length_min, length_alu = n_alu + b - a, False, True
         mq = np.r_[ev.mapq[li[s0:e0]], ev.mapq[ri[rs[j]:re_[j]]]]
         call = Insertion(contig, min(a, b), gap=b - a, n_l=n_l, n_r=n_r,
                          agree_l=round(agree_l, 3), agree_r=round(agree_r, 3), length=length,
-                         length_min=length_min, n_rejoin=len(hits), span=span, af=af,
+                         length_min=length_min, length_alu=length_alu, n_rejoin=len(hits), span=span, af=af,
                          mapq=float(np.mean(mq)))
         prev = calls.get(j)
         if prev is None or call.support > prev.support:
@@ -353,6 +438,7 @@ def header_lines() -> list[str]:
         '##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the variant">',
         '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Signed length of the variant">',
         '##INFO=<ID=INS_LEN_MIN,Number=0,Type=Flag,Description="Insertion: SVLEN is a lower bound (the longest clip; no clip rejoins the reference)">',
+        '##INFO=<ID=INS_LEN_ALU,Number=0,Type=Flag,Description="Insertion: SVLEN from the clips mapped to the AluY consensus (5\' truncation and poly-A; Dfam DF000000002.4)">',
         '##INFO=<ID=INS_CLIPS_L,Number=1,Type=Integer,Description="Insertion: reads clipped on their left at POS (right flank)">',
         '##INFO=<ID=INS_CLIPS_R,Number=1,Type=Integer,Description="Insertion: reads clipped on their right at POS + INS_GAP (left flank)">',
         '##INFO=<ID=INS_GAP,Number=1,Type=Integer,Description="Insertion: right-clip pileup minus left-clip pileup (bp; target-site duplication or repeat)">',
@@ -385,6 +471,8 @@ def new_record(vf, v: Insertion, sample: str, ident: str):
     rec.info["SVLEN"] = v.length
     if v.length_min:
         rec.info["INS_LEN_MIN"] = True
+    if v.length_alu:
+        rec.info["INS_LEN_ALU"] = True
     rec.info["INS_CLIPS_L"], rec.info["INS_CLIPS_R"] = v.n_l, v.n_r
     rec.info["INS_GAP"] = v.gap
     rec.info["INS_AGREE"] = round(min(v.agree_l, v.agree_r), 3)

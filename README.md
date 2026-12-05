@@ -723,6 +723,19 @@ pileup of ≥ 2 left clips (MAPQ ≥ 20) and the next pileup of ≥ 2 right clip
   longest clip is a lower bound (`INS_LEN_MIN`). Below 50 bp the candidate is a small
   insertion and is not reported: most agreeing candidates are.
 
+Most insertions whose length stays a lower bound are Alu elements (~300 bp), longer than
+the clips (75-100 bp at those calls). Their clips are mapped to the AluY consensus (Dfam
+DF000000002.4, CC0, 311 bp; 13-mers found once in it, both strands): the side reading the
+Alu's 5' end gives its truncation, the other side the poly-A length (20 bp when no clip
+there maps), and `SVLEN` = body (281 bp) − truncation + poly-A + target-site duplication,
+flagged `INS_LEN_ALU`. It applies only where the length was a lower bound, needs the 5'
+end, and keeps the longer of the two lengths. On HG002 it corrects 733 of the 734 calls
+near a 280-350 bp insertion of the truth (median 1.00 of the true length) and 63 in the
+neighbouring size classes, against 6 made wrong (50-150 bp). This is sizing only:
+SVengers does not type mobile elements, the call set and genotypes are unchanged, and
+there is no L1 or SVA consensus. Mobile-element insertions are called by MEGAnE in
+ghfc-ngs; where both report one, MEGAnE's call gives its type and length.
+
 The genotype is a beta-binomial of the clipped reads among clipped + 2 × spanning reads,
 with means 0.03, 0.50 and 0.95 at 0/0, 0/1 and 1/1 and overdispersion 0.1, fit on HG002's
 true insertions (allele fraction medians 0.44 at 0/1, 0.85 at 1/1). The two overlap
@@ -744,8 +757,11 @@ position, `--pctsize 0 --pctseq 0`, since the length is often a lower bound; PAS
 | Manta 1.6 `INS` + `DUP` | 0.942 | 0.127 | 0.223 | 0.714 |
 
 Recall is 0.46 on novel sequence and ~0.08 on tandem copies of the flanking sequence
-(68 % of the truth): those reads realign to the copy and are a later step. The length
-agrees within 30 % for few calls (F1 0.079 with `--pctsize 0.7`).
+(68 % of the truth): those reads realign to the copy and are a later step. Before the
+Alu sizing, the length agreed within 30 % for few calls (F1 0.079 with `--pctsize 0.7`).
+On Platinum (Truvari with `--pctsize 0.7`), the Alu sizing raises insertion precision from
+0.211 to 0.325 and recall from 0.103 to 0.164 (100-500 bp: 0.076 to 0.172), and the F1 over
+all types from 0.308 to 0.346 (Dysgu 0.354, Manta 0.397); nothing else changes.
 
 In 30 trios (90 genomes; ~6,700 PASS insertions per genome, 90,448 sites, 59,459 PASS
 after `cohort-filter`), a PASS insertion site carried by a member of a trio, all three
