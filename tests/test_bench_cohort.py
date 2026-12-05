@@ -150,3 +150,11 @@ def test_cli_exit_code(tmp_path):
     assert "new vs base: ALARM" in r.output
     r = CliRunner().invoke(app, ["bench", "cohort", str(base), str(base), "--jobs", "1"])
     assert r.exit_code == 0, r.output
+
+
+def test_load_run_reads_a_chry_denovo_without_the_mothers_gq(tmp_path):
+    """On chrY outside the PARs ped-annotate leaves the mother's GQ empty: the GQ floor
+    reads the child and the father (an empty GQ read as 0 dropped every such de novo)."""
+    dn = [("d_small", "K0", (30, 30, "")), ("d_mid", "K1", (30, 10, ""))]
+    s = load_run(_run(tmp_path, "y", SITES, dn))
+    assert s.per_child[("all", "all")] == [1, 0, 0, 0, 0, 0]

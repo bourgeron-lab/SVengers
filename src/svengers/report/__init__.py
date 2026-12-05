@@ -266,7 +266,8 @@ def generate_report(
                 if (
                     r["inheritance"] == "denovo"
                     and r["site_id"] in pass_ids
-                    and min(int(r["child_gq"]), int(r["father_gq"]), int(r["mother_gq"]))
+                    # the mother's GQ is empty on chrY outside the PARs (no genotype there)
+                    and min(int(r[k]) for k in ("child_gq", "father_gq", "mother_gq") if r[k])
                     >= min_denovo_gq
                 ):
                     denovo_by_family[r["family_id"]].append(r)

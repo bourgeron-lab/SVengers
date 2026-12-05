@@ -433,7 +433,8 @@ def run_genotype(
                 n += 1
     if table is not None:
         table.save(out, store.sample, sites_list.digest,
-                   ploidy_x=gtr.ploidy.get("chrX", gtr.ploidy.get("X", -1)))
+                   ploidy_x=gtr.ploidy.get("chrX", gtr.ploidy.get("X", -1)),
+                   ploidy_y=gtr.ploidy.get("chrY", gtr.ploidy.get("Y", -1)))
     logger.info("genotype: %s -> %d site genotypes (%d nominated by its own calls)",
                 store.sample, n, len(own))
     return n

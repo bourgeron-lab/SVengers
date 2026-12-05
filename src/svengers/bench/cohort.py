@@ -158,7 +158,8 @@ def load_run(
             f = line.rstrip("\n").split("\t")
             if f[i_inh] not in DENOVO or f[i_id] not in ids:
                 continue
-            if min(int(f[i] or 0) for i in i_gq) < min_gq:
+            # the mother's GQ is empty on chrY outside the PARs (no genotype there)
+            if min(int(f[i]) for i in i_gq if f[i]) < min_gq:
                 continue
             sc, t = size_class(int(f[i_e]) - int(f[i_s])), f[i_t]
             keys = (("all", "all"), (t, "all"), (t, sc))

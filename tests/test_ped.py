@@ -74,3 +74,37 @@ def test_sex_written_as_float(tmp_path):
     p.write_text("F1\tA\t0\t0\t1.0\t1\nF1\tB\t0\t0\t2.0\t1\nF1\tC\tA\tB\t-9\t2\n")
     ped = parse_ped(p)
     assert [ped.sex_of(s) for s in "ABC"] == [1, 2, 0]
+
+
+def test_sex_written_as_letters(tmp_path):
+    p = _write(tmp_path, "F1\tA\t0\t0\tM\t1\nF1\tB\t0\t0\tfemale\t1\nF1\tC\tA\tB\tX\t2\n")
+    ped = parse_ped(p)
+    assert [ped.sex_of(s) for s in "ABC"] == [1, 2, 0]
+
+
+def test_impossible_parents_are_dropped(tmp_path, caplog):
+    """A child of itself, or of one sample as both father and mother, makes no trio."""
+    p = _write(tmp_path, "F1\tA\t0\t0\t1\t1\nF1\tB\t0\t0\t2\t1\n"
+                         "F1\tC\tC\tB\t1\t2\nF1\tD\tA\tA\t2\t2\nF1\tE\tA\tB\t1\t2\n")
+    ped = parse_ped(p)
+    c, d = ped.individuals["C"], ped.individuals["D"]
+    assert (c.father_id, c.mother_id) == (None, "B")
+    assert (d.father_id, d.mother_id) == (None, None)
+    assert [t[0].sample_id for t in ped.trios()] == ["E"]
+    assert "its own parent" in caplog.text and "both father and mother" in caplog.text
+
+
+def test_trios_skip_impossible_parents_built_by_hand():
+    from svengers.ped import Individual, Pedigree
+
+    ind = {s: Individual("F", s, f, m, sex, "1")
+           for s, f, m, sex in (("A", None, None, 1), ("B", None, None, 2),
+                                ("C", "A", "A", 1), ("D", "D", "B", 1), ("E", "A", "B", 2))}
+    assert [t[0].sample_id for t in Pedigree(ind).trios()] == ["E"]
+
+
+def test_parent_of_the_other_sex_is_kept_with_a_warning(tmp_path, caplog):
+    p = _write(tmp_path, "F1\tA\t0\t0\t2\t1\nF1\tB\t0\t0\t2\t1\nF1\tC\tA\tB\t1\t2\n")
+    ped = parse_ped(p)
+    assert len(ped.trios()) == 1
+    assert "1 father(s) of female sex" in caplog.text

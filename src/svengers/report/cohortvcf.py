@@ -56,7 +56,9 @@ def _read_cohort_region(task):
                 fmt = rec.samples[s]
                 gt = fmt.get("GT")
                 if gt is not None and None not in gt:
-                    nalt[i] = sum(gt)
+                    # a haploid call (a man on chrX or chrY outside the PARs) counts as
+                    # homozygous, as the report and the export showed it before v3.0
+                    nalt[i] = 2 * min(gt[0], 1) if len(gt) == 1 else sum(gt)
                     gq[i] = int(fmt.get("GQ") or 0)
                 if with_cn:
                     v = fmt.get("CN")

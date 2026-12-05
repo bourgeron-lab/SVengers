@@ -181,6 +181,36 @@ now uploads `dist/svengers-*` only.
   `tests/test_inv.py`.
 - **Benchmark**: `rg_sample` in the job library reads the whole BAM header (`grep -m1` made
   samtools exit on SIGPIPE, 141 under `pipefail`; two Platinum jobs failed this way).
+- **One sex and ploidy per sample** (W3a, correctness). Before, `cohort-filter`,
+  `ped-annotate` and the report each decided a sample's sex on their own (from different
+  sites, with or without the PARs, with or without the pedigree), and the counts ignored it:
+  a man's `1/1` on chrX counted two alleles in `AC` and `AN`, and women were genotyped 0/0
+  on chrY. Now the genotype table records the store's chrY copies next to chrX
+  (`ploidy_y`; older tables: XY from one chrX), `cohort-filter` writes one
+  `##svengers_ploidy` header line per sample (chrX, chrY, source, pedigree sex, mismatch
+  flag) and `ped-annotate` and `bench` read them. Outside the PARs a man's chrX and chrY
+  genotypes are haploid (`0`/`1`, one allele of `AN`), and women have no genotype on chrY
+  (`.`, out of `NS` and `AN`; the trio tools read a son's chrY trio-sites from him and his
+  father); the PARs are diploid for everyone, and the chrX sites that
+  decide the sex no longer include them. A text table, which has no store ploidy, falls back
+  to the chrX genotypes only with ≥ 10 of them, else to the pedigree sex (it used to read as
+  XX). The report reads a haploid `1` as `1/1`, as before. Pedigree and manifest share one
+  sex parser (`1`/`2`, `1.0`/`2.0`, `M`/`F`, `male`/`female`); a parent that is the
+  individual itself, or one sample as father and mother, is dropped with a warning (no trio),
+  and a father of female sex or a mother of male sex is reported. On chrY outside the PARs
+  the trio tools (`ped-annotate`, `bench trios`) read the son and his father: the mother has
+  no genotype there (`.`, empty GQ, which the cohort gate and the report now skip). Before,
+  `genotype` already left women uncalled on chrY at deletions and duplications, so those
+  trios were silently skipped. dataset_paper (the M3 tables, cohort-filter and ped-annotate
+  again): autosomes byte for byte identical; all 2,670 sexes from the stores (1,509 XY,
+  1,160 XX, one XXX; one XXY flagged `Mismatch`, since these tables predate `ploidy_y`); PASS
+  chrX sites outside the PARs: `AN` 22.41 M → 16.08 M, `AC` 239,003 → 188,765; PASS chrY
+  sites: `NS` 341,750 → 273,129, `AC` 46,986 → 25,822; 7 chrX sites change `CohortArtifact`
+  (the XXX founder leaves the HWE test), PASS sites unchanged. Trio report: 157,813 chrY
+  rows more (deletions and duplications). Cohort gate OK: de novo 13,151 → 13,168 (chrY DEL
+  +11, DUP +6), confirmed de novo unchanged (2,534), MVR median 0.0234 → 0.0235. New module
+  `svengers.sexes`; tests: `tests/test_sexes.py`, `tests/test_cohort.py`, `tests/test_ped.py`,
+  `tests/test_bench_cohort.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

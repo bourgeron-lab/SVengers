@@ -17,8 +17,11 @@ import pysam
 
 from ..cohort.mendel import (
     _gt_of,
+    child_is_male,
+    child_sexes,
     classify_trio,
-    hemizygous_children,
+    deciding_parents,
+    mother_gt_of,
     site_mode,
     transmit_parents,
 )
@@ -62,15 +65,15 @@ def _sweep_region(task) -> list[dict[str, int]]:
             for child, father, mother in usable:
                 cgt, _ = _gt_of(rec, child.sample_id)
                 fgt, _ = _gt_of(rec, father.sample_id)
-                mgt, _ = _gt_of(rec, mother.sample_id)
+                mgt, _ = mother_gt_of(rec, mother.sample_id, mode)
                 if cgt is None or fgt is None or mgt is None:
                     continue
                 minq = min(
                     _qual_of(rec, ind.sample_id, field)
-                    for ind in (child, father, mother)
+                    for ind in (child, *deciding_parents(mode, father, mother))
                 )
                 inheritance, violation = classify_trio(
-                    cgt, fgt, mgt, mode, child.sample_id in male
+                    cgt, fgt, mgt, mode, child_is_male(male, child.sample_id, mode)
                 )
                 carrier = sum(cgt) > 0
                 opp = sum(1 for pgt in transmit_parents(mode, fgt, mgt) if sum(pgt) == 1)
@@ -114,7 +117,7 @@ def sweep(
             raise ValueError("No complete trio present in the cohort VCF")
         if field not in vcf.header.formats:
             raise ValueError(f"FORMAT/{field} absent from {cohort_vcf}")
-    male = hemizygous_children(cohort_vcf, usable, pedigree)
+    male = child_sexes(cohort_vcf, usable, pedigree)
     regions = split_regions(cohort_vcf, jobs)
     tasks = [
         (str(cohort_vcf), region, usable, thresholds, field, pass_only, exclude_rescue, male)

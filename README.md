@@ -226,8 +226,10 @@ manifest and a 6-column pedigree.
    the GHFC layout (`--layout ghfc`); elsewhere write it yourself and check it with
    `svengers manifest validate`.
 2. **Pedigree.** `family_id  sample_id  father_id  mother_id  sex  phenotype`, header
-   optional, missing parents as `0`, `-9`, `NA`, `.` or empty, sex `1`/`2`/`0` (`1.0`/`2.0`
-   are accepted).
+   optional, missing parents as `0`, `-9`, `NA`, `.` or empty, sex `1`/`2`/`0` (`1.0`/`2.0`,
+   `M`/`F` and `male`/`female` are accepted, here and in the manifest). A parent that is the
+   individual itself, or one sample given as both father and mother, is dropped with a
+   warning; a father of female sex or a mother of male sex is kept, with a warning.
 3. **Site parameters.** Edit `workflows/nextflow/nextflow.config` (or pass `--param value`
    or `-params-file`): `svengers_bin`, `svengers_config` (`vedette_bin`, `vedette_config`
    before v2.0, still accepted), `resources_dir`, `fasta`, `pon`,
@@ -865,11 +867,26 @@ HWE is the Wigginton exact test on the founders of the pedigree (on every sample
 one). Genotype discordance is **directional**: only "fewer carriers than nominations" is
 suspicious; more carriers is re-genotyping doing its job.
 
-**Sex chromosomes.** A man carries one copy of chrX and chrY (genotypes 0/0 or 1/1,
-reference CN 1). Each sample's chrX ploidy is read from the copy number of its reference
-genotypes on chrX (median of ≥ 10 sites below 1.5 → one X), i.e. from the store's ploidy,
-not from the pedigree sex, which can be wrong. Then:
+**Sex chromosomes.** Each sample's chrX and chrY copies outside the pseudo-autosomal
+regions come from its store: the genotype table records the ploidy `call` set from the
+karyotype (section 9), not the pedigree sex, which can be wrong. A table without it (a text
+table, or one written before 3.0 without chrY) falls back to the copy number of the sample's
+reference genotypes on chrX (median of ≥ 10 sites below 1.5 → one X, XY; else XX), then to
+the pedigree sex. `cohort-filter` writes one header line per sample, which `ped-annotate` and
+`bench` read back:
 
+```
+##svengers_ploidy=<ID=S1,chrX=1,chrY=1,Source=store,PedigreeSex=1,Mismatch=0>
+```
+
+`Source` is `store`, `genotypes` or `pedigree`; `Mismatch=1` marks a pedigree sex the chrY
+contradicts (a man without one, a woman with one), and the log names those samples. Then:
+
+- a man's genotype on chrX and chrY outside the PARs is **haploid** (`0` or `1`) and counts
+  one allele in `AN` and `AC`; a woman has no genotype on chrY outside the PARs (`.`, not in
+  `NS` or `AN`); in the PARs every sample is diploid. Before 3.0 a man's `1/1` counted twice
+  and women were 0/0 on chrY. The report and the family export still show a man's `1` as
+  `1/1`;
 - HWE on chrX is tested on **female founders only**; on chrY there is no HWE test;
 - `HighCarrierFrac` uses **each sex's carrier fraction**: pooled, a junction artefact
   carried by 96 % of the women and half of the men sat at 0.6-0.75 of the cohort, under
@@ -967,14 +984,19 @@ them the terminal 22q13.3 deletion over SHANK3 (17 to 74 carriers per site outsi
 family); dataset_paper is unchanged. The Nextflow ped step passes the ClinGen lists
 configured for the report.
 
-**X- and Y-linked inheritance.** The child's sex is the ploidy its own genotypes show on
-chrX outside the pseudo-autosomal regions (pedigree sex as fallback):
+**X- and Y-linked inheritance.** The child's chrX and chrY copies are those of the cohort
+VCF's `##svengers_ploidy` lines (cohort VCFs before 3.0: the ploidy its own genotypes show
+on chrX outside the pseudo-autosomal regions, pedigree sex as fallback). A child with one
+chrX is a son at chrX sites, a child with a chrY a son at chrY sites (an XXY son counts as
+a daughter on chrX):
 
 - chrX, son: his only X comes from his mother; a carrier son with a 0/0 mother is de novo,
   a non-carrier son of a 1/1 mother is a violation; the father contributes nothing;
 - chrX, daughter: she receives her father's only X, so a carrier father must transmit and
   a 1/1 daughter needs both parents to carry;
-- chrY: father to son only; a carrier son with a non-carrier father is de novo;
+- chrY: father to son only; a carrier son with a non-carrier father is de novo. The
+  mother has no genotype there (`.` in the trio report) and the confidence and `DNQ` read
+  the son and his father; a daughter has no chrY trio-sites;
 - pseudo-autosomal regions (GRCh38 PAR1/PAR2 on chrX and chrY): only "carrier child, both
   parents 0/0" counts as a violation;
 - transmission opportunities follow the same rules: none from a hemizygous father.

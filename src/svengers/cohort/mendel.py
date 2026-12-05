@@ -94,6 +94,7 @@ import pysam
 
 from ..clingen import ClinGen
 from ..ped import Pedigree
+from ..sexes import PAR, SamplePloidy, from_one_x, read_header, site_mode  # noqa: F401 (PAR re-exported)
 from ..vcfout import span, spec_coords
 
 logger = logging.getLogger(__name__)
@@ -154,19 +155,16 @@ def _gt_of(rec, sample: str) -> tuple[tuple[int, ...] | None, int]:
     return tuple(gt), gq
 
 
-# GRCh38 pseudo-autosomal regions, 0-based half-open
-PAR = {"chrX": ((10_000, 2_781_479), (155_701_382, 156_030_895)),
-       "chrY": ((10_000, 2_781_479), (56_887_902, 57_217_415))}
+def deciding_parents(mode: str, father, mother) -> tuple:
+    """The parents whose genotypes a site of ``mode`` reads: on chrY outside the PARs
+    the father alone (the mother has no chrY, so no genotype there, and passes none on)."""
+    return (father,) if mode == "y" else (father, mother)
 
 
-def site_mode(contig: str, start: int, stop: int) -> str:
-    """'auto', 'x', 'y' or 'par' (a site overlapping a pseudo-autosomal region)."""
-    c = contig if contig.startswith("chr") else f"chr{contig}"
-    if c not in PAR:
-        return "auto"
-    if any(start < e and stop > b for b, e in PAR[c]):
-        return "par"
-    return "x" if c == "chrX" else "y"
+def mother_gt_of(rec, mother: str, mode: str):
+    """_gt_of for the mother, ((), None) on chrY outside the PARs (deciding_parents):
+    an empty genotype, which classify_trio reads as no alternate allele."""
+    return ((), None) if mode == "y" else _gt_of(rec, mother)
 
 
 def transmit_parents(mode: str, father_gt, mother_gt) -> tuple:
@@ -258,6 +256,31 @@ def hemizygous_children(
         elif pedigree is not None and pedigree.sex_of(s) == 1:
             male.add(s)
     return male
+
+
+def child_sexes(cohort_vcf: str | Path, trios, pedigree: Pedigree | None = None) -> dict[str, SamplePloidy]:
+    """chrX / chrY copies of each child: the cohort VCF's ``##svengers_ploidy`` lines
+    (cohort-filter, from the stores), else :func:`hemizygous_children` (cohort VCFs
+    written before 3.0)."""
+    children = sorted({t[0].sample_id for t in trios})
+    with pysam.VariantFile(str(cohort_vcf)) as vcf:
+        table = read_header(vcf.header)
+    out = {s: table[s] for s in children if s in table}
+    rest = [t for t in trios if t[0].sample_id not in out]
+    if rest:
+        male = hemizygous_children(cohort_vcf, rest, pedigree)
+        for t in rest:
+            s = t[0].sample_id
+            out[s] = from_one_x(s in male, "genotypes", pedigree.sex_of(s) if pedigree else 0)
+    return out
+
+
+def child_is_male(sexes: dict[str, SamplePloidy], sample: str, mode: str) -> bool:
+    """classify_trio's ``child_male``: one chrX at a chrX site, a chrY at a chrY site."""
+    p = sexes.get(sample)
+    if p is None:
+        return False
+    return p.has_y if mode == "y" else p.one_x
 
 
 class OwnCalls:
@@ -374,13 +397,14 @@ def _ped_region(task) -> tuple[dict[str, list[int]], str]:
             for child, father, mother in usable:
                 cgt, cgq = _gt_of(rec, child.sample_id)
                 fgt, fgq = _gt_of(rec, father.sample_id)
-                mgt, mgq = _gt_of(rec, mother.sample_id)
+                mgt, mgq = mother_gt_of(rec, mother.sample_id, mode)
                 if cgt is None or fgt is None or mgt is None:
                     continue
+                pgq = [q for q in (fgq, mgq) if q is not None]
                 st = counters[child.sample_id]
                 st[0] += 1
                 inheritance, violation = classify_trio(
-                    cgt, fgt, mgt, mode, child.sample_id in male
+                    cgt, fgt, mgt, mode, child_is_male(male, child.sample_id, mode)
                 )
                 if sum(cgt) > 0:
                     st[1] += 1
@@ -394,7 +418,7 @@ def _ped_region(task) -> tuple[dict[str, list[int]], str]:
                             st[5] += 1
                 dnq = child_call = parent_call = other = locus = ""
                 if inheritance == "denovo":
-                    confident = cgq >= min_denovo_child_gq and min(fgq, mgq) >= min_denovo_parent_gq
+                    confident = cgq >= min_denovo_child_gq and min(pgq) >= min_denovo_parent_gq
                     svtype = rec.info.get("SVTYPE", "")
                     if own is not None:
                         child_call = own.status(
@@ -402,7 +426,7 @@ def _ped_region(task) -> tuple[dict[str, list[int]], str]:
                         ) or ""
                     if own is not None and confident and child_call not in ("none", ""):
                         pc = [own.status(p.sample_id, rec.contig, start, end, svtype) or "NA"
-                              for p in (father, mother)]
+                              for p in deciding_parents(mode, father, mother)]
                         parent_call = ",".join(pc)
                         if carriers_by_family is None:
                             carriers_by_family = _carriers_by_family(rec, family_of, parents)
@@ -438,7 +462,7 @@ def _ped_region(task) -> tuple[dict[str, list[int]], str]:
                         st[7] += 1
                     else:
                         st[2] += 1
-                        dnq = str(min(cgq, fgq, mgq))
+                        dnq = str(min(cgq, *pgq))
                 if sum(cgt) == 0 and not violation:
                     continue  # only report informative rows
                 writer.writerow({
@@ -449,7 +473,8 @@ def _ped_region(task) -> tuple[dict[str, list[int]], str]:
                     "family_id": child.family_id, "child": child.sample_id,
                     "child_gt": "/".join(map(str, cgt)), "child_gq": cgq,
                     "father_gt": "/".join(map(str, fgt)), "father_gq": fgq,
-                    "mother_gt": "/".join(map(str, mgt)), "mother_gq": mgq,
+                    "mother_gt": "/".join(map(str, mgt)) or ".",
+                    "mother_gq": "" if mgq is None else mgq,
                     "inheritance": inheritance,
                     "violation": int(violation), "dnq": dnq, "child_call": child_call,
                     "parent_call": parent_call, "other_carriers": other,
@@ -496,8 +521,9 @@ def run_ped_annotate(
         if all(ind.sample_id in vcf_samples for ind in t)
     ]
     logger.info("ped: %d/%d trios present in the VCF", len(usable), len(trios))
-    male = hemizygous_children(cohort_vcf, usable, pedigree)
-    logger.info("ped: %d children with one chrX", len(male))
+    male = child_sexes(cohort_vcf, usable, pedigree)
+    logger.info("ped: %d children with one chrX (%d from the stores)",
+                sum(p.one_x for p in male.values()), sum(p.source == "store" for p in male.values()))
     own_paths: dict[str, str] = {}
     if calls_dir is not None:
         members = sorted({ind.sample_id for t in usable for ind in t})

@@ -597,6 +597,43 @@ def test_read_cohort_vcf_clamps_site_ends_to_the_contig(tmp_path):
     assert by_start[1_000_000]["end"] == 1_020_000  # inside: untouched
 
 
+
+def test_read_cohort_vcf_haploid_genotypes(tmp_path):
+    """A man's haploid GT on chrX (cohort-filter 3.0) reads as homozygous, as the
+    report and the family export showed it; a woman's '.' on chrY as missing."""
+    import pysam
+
+    from svengers.report import _read_cohort_vcf
+
+    hdr = pysam.VariantHeader()
+    hdr.contigs.add("chrX", length=156_040_895)
+    hdr.contigs.add("chrY", length=57_227_415)
+    hdr.add_line('##ALT=<ID=DEL,Description="Deletion">')
+    hdr.info.add("SVTYPE", "1", "String", "type")
+    for key, typ in (("AF", "Float"), ("NS", "Integer"), ("NCARRIER", "Integer"),
+                     ("HWE_P", "Float"), ("RESCUE", "String")):
+        hdr.info.add(key, "1", typ, key)
+    hdr.formats.add("GT", "1", "String", "Genotype")
+    hdr.formats.add("GQ", "1", "Integer", "Genotype quality")
+    for s in ("man", "woman"):
+        hdr.add_sample(s)
+    path = tmp_path / "cohort.vcf.gz"
+    with pysam.VariantFile(str(path), "wz", header=hdr) as vf:
+        for contig, gts in (("chrX", ((1,), (0, 1))), ("chrX", ((0,), (1, 1))),
+                            ("chrY", ((1,), (None,)))):
+            rec = vf.new_record(contig=contig, start=20_000_000, stop=20_010_000,
+                                alleles=("N", "<DEL>"))
+            rec.info["SVTYPE"] = "DEL"
+            for s, gt in zip(("man", "woman"), gts, strict=True):
+                rec.samples[s]["GT"] = gt
+                if None not in gt:
+                    rec.samples[s]["GQ"] = 50
+            vf.write(rec)
+    _, _, nalt, gq, _ = _read_cohort_vcf(path)
+    assert nalt.tolist() == [[2, 1], [0, 2], [2, -1]]
+    assert gq.tolist() == [[50, 50], [50, 50], [50, 0]]
+
+
 def test_sample_qc_flags_and_family_row_alert(tmp_path):
     """dataset_paper: family FAM-03 held a dozen of the 57 rows at
     impact >= +1.00, its children carrying 478 and 94 de novo candidates. The
