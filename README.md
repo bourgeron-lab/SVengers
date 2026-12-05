@@ -472,6 +472,15 @@ those of 300 bp-1 kb). Since v2.5, `filter` gives a PASS call genotyped 0/0 its 
 non-reference genotype instead, conditional on the event being real (`INFO/NONREF_GT`;
 `filter.pass_nonref_gt`). On HG002 (fast path), the exact genotype of the PASS deletions
 matched to GIAB v5.0q goes from 43 % to 65 % right (29 % to 66 % under 300 bp).
+Such calls also nominate cohort sites, and a site that only they nominate is mostly noise:
+on dataset_paper (2,670 genomes, v3.0), a child carrying one violates Mendelian
+inheritance in 58 % of trios (50 bp-1 kb; 25 % for the sites nominated by calls with their
+own non-reference genotype at 300 bp-1 kb), so `cohort-filter` flags them `ForcedOnly`
+(22,434 of the 69,588 PASS DEL sites, 2,960 of 17,088 DUP). Letting the cohort's
+Hardy-Weinberg posterior decide those genotypes instead doubled the PASS DEL sites: with
+the weak nominators at 0/0, too few carriers' clips are left for `UnverifiedJunction`.
+On Platinum the forced calls are scored whatever their genotype (Truvari counts 0/0 calls
+unless `--no-ref` is set), so neither changes the benchmark.
 
 **Evidence store.** Everything later stages need is written to `<S>.evidence.zarr`
 (schema 0.8; 0.1-0.7 are still read):
@@ -799,7 +808,8 @@ every carrier would otherwise disappear. Inversion and insertion sites are numbe
 their own (`svengers_inv_site_N`, `svengers_ins_site_N`), so the DEL/DUP site ids of a run
 do not move. An insertion joins the cluster whose median position is within 50 bp of
 its own; the site's `SVLEN` is the members' median length. The output is a sites-only VCF with `NMEMBERS`,
-`NSAMPLES`, `SPREAD`, `PRECISE_FRAC`, `SQMAX`, `SQMEAN`, and beside it
+`NSAMPLES`, `SPREAD`, `PRECISE_FRAC`, `JUNC_FRAC`, `FORCED_FRAC` (members whose genotype
+`filter` forced to non-reference, `INFO/NONREF_GT`), `SQMAX`, `SQMEAN`, and beside it
 `sites.members.tsv.gz` (`site_id`, `sample`: the samples whose passing call nominated
 each site).
 
@@ -823,7 +833,7 @@ sites from the left clips within 10 bp of the site, the largest right-clip pileu
 
 The per-sample tables are assembled into a multi-sample VCF (`GT:GQ:CN:RD:PE:SR:RQ`, and `FT`,
 below) with `AC`, `AN`, `AF`, `NS`, `NCARRIER`, `CARRIER_FRAC`, `HWE_P`, `GTR_DISC`, `CN_DISC`, and
-five site filters, plus two from the trios with a `--pedigree`:
+six site filters, plus two from the trios with a `--pedigree`:
 
 | FILTER | rule (defaults) |
 |---|---|
@@ -831,6 +841,7 @@ five site filters, plus two from the trios with a `--pedigree`:
 | `HighCarrierFrac` | carried by ≥ 0.85 of the genotyped samples (`--carrier-frac-max`, needs ≥ 4 samples): reference or mappability artefacts that HWE cannot see |
 | `CNDiscordant` | ≥ 0.5 of the carriers (`--cn-discordant-frac`, ≥ 2 carriers) have a re-genotyped CN that contradicts the type: a DUP below, or a DEL above, the carrier's own baseline |
 | `CommonRef` | with `--known-sites` (a reference cohort VCF, e.g. a large `cohort-filter` output), the matching site (same type, reciprocal overlap ≥ 0.5) is carried by ≥ 0.5 of that cohort (`--known-common-frac`); `REF_AF`, `REF_CARRIER_FRAC`, `REF_FILTER` are annotated whenever a match exists |
+| `ForcedOnly` | every call that nominated the site was 0/0 by its genotype prior and non-reference only through `filter`'s PASS forcing (`FORCED_FRAC` = 1; `--no-forced-only` to turn off; sites merged before 3.0 lack it) |
 | `ChrYNoDepth` | chrY outside the PARs: shorter than one depth bin (1 kb), or fewer than half of the carriers have a CN that supports the type (a DUP above, a DEL below their baseline) |
 | `LowTransmission` | autosomes, with a pedigree: ≥ 10 trios (`--trio-min-opp`; child and parents GQ ≥ 20, `--trio-min-gq`) with one heterozygous parent and the other 0/0, whose children carry the site at a rate < 0.2 (`--low-transmission`; INFO `TR_OPP`, `TR_RATE`) |
 | `DeNovoExcess` | autosomes, with a pedigree: ≥ 3 carrier children (`--denovo-excess-n`), at least half of them (`--denovo-excess-frac`), have both parents 0/0 (INFO `DN_TRIO`, `DN_FRAC`); a de novo child whose copy ratio supports the type (DEL RD ≤ 0.75, DUP RD ≥ 1.25) does not count (`DN_NODEPTH`), so true recurrent de novo deletions stay PASS |

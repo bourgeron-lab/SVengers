@@ -52,6 +52,7 @@ class MemberCall:
     sq: float = 0.0
     junction: bool = False  # SOURCE BOTH or JUNCTION: discordant pairs / split reads
     svlen: int = 0          # insertions: the inserted length
+    forced: bool = False    # INFO/NONREF_GT: non-reference only through filter's PASS forcing
 
 
 @dataclass(slots=True)
@@ -198,6 +199,7 @@ def read_sample_calls(
         sample = list(vcf.header.samples)[0]
         spec = spec_coords(vcf.header)
         has_source = "SOURCE" in vcf.header.info
+        has_forced = "NONREF_GT" in vcf.header.info
         for rec in vcf:
             svtype = rec.info.get("SVTYPE")
             if svtype not in SV_TYPES:
@@ -235,6 +237,7 @@ def read_sample_calls(
                     sq=sq,
                     junction=has_source and rec.info.get("SOURCE") in ("BOTH", "JUNCTION"),
                     svlen=abs(int(rec.info.get("SVLEN", 0) or 0)) if svtype == "INS" else 0,
+                    forced=has_forced and bool(rec.info.get("NONREF_GT")),
                 )
             )
     return out
@@ -284,6 +287,9 @@ def _contig_sites(work: tuple) -> list[tuple[int, int, str, list[tuple], list[st
             )),
             ("JUNC_FRAC", round(
                 sum(1 for m in cl.members if m.junction) / len(cl.members), 3
+            )),
+            ("FORCED_FRAC", round(
+                sum(1 for m in cl.members if m.forced) / len(cl.members), 3
             )),
             ("SQMAX", round(max(best_sq.values()), 2)),
             ("SQMEAN", round(sum(best_sq.values()) / len(best_sq), 2)),
@@ -358,6 +364,9 @@ def run_merge(
     header.info.add("PRECISE_FRAC", "1", "Float", "Fraction of members with precise breakpoints")
     header.info.add("JUNC_FRAC", "1", "Float",
                     "Fraction of members with junction evidence (SOURCE BOTH or JUNCTION)")
+    header.info.add("FORCED_FRAC", "1", "Float",
+                    "Fraction of members whose non-reference genotype came from filter's PASS forcing "
+                    "(INFO/NONREF_GT of the single-sample call: 0/0 by the genotype prior alone)")
     header.info.add("SQMAX", "1", "Float", "Highest per-sample SQ among the clustered calls")
     header.info.add("SQMEAN", "1", "Float", "Mean of the per-sample best SQ among carriers")
     header.info.add(

@@ -218,6 +218,14 @@ TRIO_DEFAULTS = {
     # median 63 bp off the site's at the sites HG002 carries
     "verify_max_frac": 0.05, "verify_max_size": 1000, "verify_min_clips": 10,
     "verify_min_carriers": 3, "verify_max_spread": 50, "verify_min_precise": 0.5,
+    # ForcedOnly: every call that nominated the site (sites INFO FORCED_FRAC = 1) was
+    # 0/0 by its genotype prior and non-reference only through filter's PASS forcing
+    # (INFO/NONREF_GT). On dataset_paper (M3 run, 2,670 genomes) 22,434 of the 69,588
+    # PASS DEL sites, where a carrier child violates Mendelian inheritance in 58 % of
+    # trios (50 bp-1 kb; 25-55 % at sites nominated by calls with their own non-reference
+    # genotype). Letting the Hardy-Weinberg posterior decide instead left the
+    # UnverifiedJunction check too few carriers' clips: twice the PASS DEL sites
+    "forced_only": True,
 }
 
 
@@ -334,6 +342,9 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
          f"over >= {t['verify_min_carriers']} carriers; not where no clip verified, nor at sites "
          f"with breakpoint SPREAD > {t['verify_max_spread']}, PRECISE_FRAC < "
          f"{t['verify_min_precise']:g} or RESCUE)"),
+        ("ForcedOnly",
+         "Every call that nominated the site was non-reference only through filter's PASS "
+         "forcing (FORCED_FRAC = 1: 0/0 by the genotype prior alone, INFO/NONREF_GT)"),
         ("DeNovoExcess",
          f">= {t['denovo_excess_n']} carrier children with both parents 0/0 and no depth support, >= "
          f"{t['denovo_excess_frac']:g} of the carrier children (DN_NODEPTH)"),
@@ -368,7 +379,7 @@ def _cohort_header(sites_vcf, samples, carrier_frac_max, cn_discordant_frac,
 
 _COUNT_KEYS = ("sites", "artifact", "ref_artifact", "high_carrier", "cn_discordant",
                "common_ref", "chry_no_depth", "low_transmission", "denovo_excess",
-               "unverified", "ref_priors", "pass")
+               "unverified", "forced_only", "ref_priors", "pass")
 # FORMAT text is rendered this many records at a time (a bounded buffer)
 _RENDER_ROWS = 64
 # genotype arrays per block and worker: ~13 bytes a sample and site with
@@ -463,7 +474,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     with pysam.VariantFile(str(sh["sites_vcf"])) as sites:
         spec = spec_coords(sites.header)
         has_junc_frac = "JUNC_FRAC" in sites.header.info   # sites merged before v2.2: absent
-        site_keys = {k for k in ("SPREAD", "PRECISE_FRAC", "RESCUE") if k in sites.header.info}
+        site_keys = {k for k in ("SPREAD", "PRECISE_FRAC", "RESCUE", "FORCED_FRAC") if k in sites.header.info}
         offset = int(offsets[i0]) if offsets is not None and n_rec else None
         for j, rec in enumerate(_site_records(sites, offset, i0, n_rec)):
             counts["sites"] += 1
@@ -650,8 +661,13 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                             and verified <= trio["verify_max_frac"] * clips):
                         tags.append("UnverifiedJunction")
 
+            if (trio["forced_only"] and "FORCED_FRAC" in site_keys
+                    and float(rec.info.get("FORCED_FRAC", 0.0)) >= 1.0):
+                tags.append("ForcedOnly")
+
             for tag in tags or ["PASS"]:
                 new.filter.add(tag)
+            counts["forced_only"] += "ForcedOnly" in tags
             counts["artifact"] += "CohortArtifact" in tags
             counts["unverified"] += "UnverifiedJunction" in tags
             counts["high_carrier"] += "HighCarrierFrac" in tags
@@ -865,12 +881,12 @@ def run_cohort_filter(
     logger.info(
         "cohort-filter: %d sites, %d PASS, %d CohortArtifact (%d from the reference), "
         "%d HighCarrierFrac, %d CNDiscordant, %d CommonRef, %d ChrYNoDepth, "
-        "%d LowTransmission, %d DeNovoExcess, %d UnverifiedJunction, %d samples, "
+        "%d LowTransmission, %d DeNovoExcess, %d UnverifiedJunction, %d ForcedOnly, %d samples, "
         "%d sites genotyped at reference-cohort priors",
         counts["sites"], counts["pass"], counts["artifact"], counts["ref_artifact"],
         counts["high_carrier"],
         counts["cn_discordant"], counts["common_ref"], counts["chry_no_depth"],
         counts["low_transmission"], counts["denovo_excess"], counts["unverified"],
-        len(samples), counts["ref_priors"],
+        counts["forced_only"], len(samples), counts["ref_priors"],
     )
     return counts

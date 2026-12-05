@@ -141,7 +141,7 @@ def test_hwe_matches_brute_force():
 
 
 def _write_filtered_vcf(path, sample, records, contigs=(("chr22", 50_818_468),)):
-    """records: (contig, start, end, svtype, filters, sq)"""
+    """records: (contig, start, end, svtype, filters, sq[, forced]); forced: INFO/NONREF_GT"""
     import pysam
 
     header = pysam.VariantHeader()
@@ -153,6 +153,7 @@ def _write_filtered_vcf(path, sample, records, contigs=(("chr22", 50_818_468),))
     header.info.add("SVTYPE", "1", "String", "SV type")
     header.info.add("SVLEN", "1", "Integer", "Signed length")
     header.info.add("END", "1", "Integer", "End")
+    header.info.add("NONREF_GT", "0", "Flag", "GT forced non-reference")
     header.filters.add("LowSQ", None, None, "below SQ threshold")
     header.filters.add("MaxN", None, None, "N overlap")
     header.formats.add("GT", "1", "String", "Genotype")
@@ -160,8 +161,10 @@ def _write_filtered_vcf(path, sample, records, contigs=(("chr22", 50_818_468),))
     header.formats.add("SQ", "1", "Float", "Calibrated site quality")
     header.add_sample(sample)
     with pysam.VariantFile(str(path), "wz", header=header) as out:
-        for contig, start, end, svtype, filters, sq in sorted(records):
+        for contig, start, end, svtype, filters, sq, *forced in sorted(records):
             rec = sv_record(out, contig, start, end, svtype)
+            if forced and forced[0]:
+                rec.info["NONREF_GT"] = True
             for f in filters:
                 rec.filter.add(f)
             rec.samples[sample]["GT"] = (0, 1)
@@ -217,6 +220,50 @@ def test_merge_rescues_recurrent_subthreshold_sites(tmp_path):
 
     rows = [ln.rstrip("\n").split("\t") for ln in gzip.open(members_path(out), "rt")]
     assert rows == [[sites[(20_000_000, 20_030_000)].id, "s0"]]
+
+
+def test_sites_nominated_only_by_forced_genotypes_are_flagged(tmp_path):
+    """merge writes FORCED_FRAC (members whose GT filter forced to non-reference, INFO/NONREF_GT);
+    cohort-filter flags ForcedOnly where all of them were (--no-forced-only: off)."""
+    import csv
+
+    import pysam
+
+    from svengers.cohort.genotyper import GENOTYPE_COLUMNS
+    from svengers.cohort.merge import run_merge
+    from svengers.cohort.metrics import run_cohort_filter
+    from svengers.reference import Contig
+
+    X, Y = (10_000_000, 10_000_400), (20_000_000, 20_000_400)
+    paths = []
+    for i in range(2):
+        p = tmp_path / f"s{i}.vcf.gz"
+        _write_filtered_vcf(p, f"s{i}", [("chr22", *X, "DEL", [], 9.0, True),          # forced in both
+                                         ("chr22", *Y, "DEL", [], 9.0, i == 0)])       # forced in one
+        paths.append(p)
+    sites = tmp_path / "sites.vcf.gz"
+    assert run_merge(paths, [Contig("chr22", 50_818_468, "autosome")], sites) == 2
+    recs = {span(r): r for r in pysam.VariantFile(str(sites))}
+    assert recs[X].info["FORCED_FRAC"] == 1.0 and recs[Y].info["FORCED_FRAC"] == 0.5
+
+    gt_paths = []
+    for k in range(6):
+        rows = [dict(zip(GENOTYPE_COLUMNS, [r.id, "chr22", *span(r), "DEL", f"s{k}",
+                                            "0/1" if k < 2 else "0/0", 20, 2, 0.9, "", 0, 3,
+                                            0, 0, ""], strict=False))
+                for r in pysam.VariantFile(str(sites))]
+        path = tmp_path / f"s{k}.gt.tsv"
+        with open(path, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=GENOTYPE_COLUMNS, delimiter="\t")
+            w.writeheader()
+            w.writerows(rows)
+        gt_paths.append(path)
+    counts = run_cohort_filter(sites, gt_paths, tmp_path / "c.vcf.gz")
+    out = {span(r): r for r in pysam.VariantFile(str(tmp_path / "c.vcf.gz"))}
+    assert "ForcedOnly" in out[X].filter.keys() and "ForcedOnly" not in out[Y].filter.keys()
+    assert counts["forced_only"] == 1
+    counts = run_cohort_filter(sites, gt_paths, tmp_path / "c2.vcf.gz", trio={"forced_only": False})
+    assert counts["forced_only"] == 0
 
 
 def test_merge_clamps_site_end_to_contig(tmp_path):
