@@ -725,8 +725,12 @@ pileup of ≥ 2 left clips (MAPQ ≥ 20) and the next pileup of ≥ 2 right clip
 
 The genotype is a beta-binomial of the clipped reads among clipped + 2 × spanning reads,
 with means 0.03, 0.50 and 0.95 at 0/0, 0/1 and 1/1 and overdispersion 0.1, fit on HG002's
-true insertions (allele fraction medians 0.44 at 0/1, 0.85 at 1/1). A whole genome adds
-~3 min of one core to `filter`.
+true insertions (allele fraction medians 0.44 at 0/1, 0.85 at 1/1). The two overlap
+(quartiles 0.33-0.72 and 0.57-1.0), so a carrier's `GQ` stays below ~20 however many reads
+support it. The cohort genotyper's `RQ` is therefore the quality of the carrier status
+alone: as for the other types at a 0/0 (phred of the insertion being present), phred of
+0/0 at a carrier; the trio checks read it at insertion sites. A whole genome adds ~3 min of
+one core to `filter`.
 
 On HG002 (GIAB v5.0q insertions ≥ 50 bp in the benchmark regions, Truvari matching by
 position, `--pctsize 0 --pctseq 0`, since the length is often a lower bound; PASS calls):
@@ -743,15 +747,18 @@ Recall is 0.46 on novel sequence and ~0.08 on tandem copies of the flanking sequ
 (68 % of the truth): those reads realign to the copy and are a later step. The length
 agrees within 30 % for few calls (F1 0.079 with `--pctsize 0.7`).
 
-In 30 trios (90 genomes; ~6,700 PASS insertions per genome, 90,448 sites, 59,461 PASS
-after `cohort-filter`), a PASS insertion site carried by a member of a trio is
-inherited from a heterozygous parent at a rate of 0.49 and violates Mendelian inheritance at
-a rate of 0.10, against 0.18 (DEL), 0.20 (DUP) and 0.43 (INV) for the same 30 trios in a
-2,670-genome cohort run, counted the same way (any carrier, all three genotyped, no GQ
-threshold). Most violations are apparent de novo, ~2,800 per child. A heterozygous
-insertion's `GQ` stays below ~20 (the model separates 0/1 from 1/1 poorly), so the trio
-filters of `cohort-filter` (`trio_min_gq` 20) and the confident de novo of `ped-annotate`
-(child `GQ` ≥ 30) do not apply to insertions yet.
+In 30 trios (90 genomes; ~6,700 PASS insertions per genome, 90,448 sites, 59,459 PASS
+after `cohort-filter`), a PASS insertion site carried by a member of a trio, all three
+genotyped, is inherited from a heterozygous parent at a rate of 0.49 and violates Mendelian
+inheritance at a rate of 0.10, against 0.18 (DEL), 0.20 (DUP) and 0.43 (INV) for the same
+30 trios in a 2,670-genome cohort run, counted the same way (no quality threshold). Most
+violations are apparent de novo, ~2,800 per child. With `RQ` ≥ 20 in all three members,
+4 % of these trio-sites remain (7.5 times as many as with `GQ` ≥ 20); they violate at a rate
+of 0.010, ~2 apparent de novo per child, but are inherited at a rate of 0.34 only: a
+parent's confident carrier status is at times clip noise (1.8 % of HG002's 0/0 insertion
+sites reach a carrier `RQ` ≥ 20). `cohort-filter` flags 2 insertion sites
+`LowTransmission` and none `DeNovoExcess`; `ped-annotate` finds 2 confident de novo
+insertions in the 30 children (17 genotype-only, 36 weak).
 
 ### 3. Merging (`svengers merge`)
 
@@ -867,7 +874,8 @@ from the three genotypes: `none`, `paternal`, `maternal`, `biparental`, `denovo`
 GQ ≥ 30 and both parents GQ ≥ 20; its `DNQ` is the lowest of the three GQs; below that it is
 `denovo_lowconf`. A parent's 0/0 is read at min(`GQ`, `RQ`): the heterozygous prior alone
 gives GQ ~45 to a parent without a junction read at a 200 bp deletion, where ~2 split
-reads were expected and `RQ` is ~10 (v2.5). Per trio, the summary gives genotyped sites, carrier sites, de novo
+reads were expected and `RQ` is ~10 (v2.5). At insertion sites every genotype is read at
+`RQ`, the quality of the carrier status (insertions, above). Per trio, the summary gives genotyped sites, carrier sites, de novo
 candidates, the **Mendelian-violation rate** and the **transmission rate** (expected ~50 %
 from a heterozygous parent). Both are specificity metrics that need no truth set.
 

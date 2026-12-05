@@ -166,8 +166,11 @@ now uploads `dist/svengers-*` only.
   (median `SVLEN`); `genotype` measures them in every sample (`InsGenotyper`). HG002
   (GIAB v5.0q, matching by position): precision 0.650, recall 0.187, F1 0.291, genotype
   concordance 0.726 (Manta `INS`: 0.990, 0.112, 0.202, 0.717). 30 trios: transmission 0.49,
-  Mendelian-violation rate 0.10; a heterozygous insertion's GQ stays below ~20, so the
-  trio filters and confident de novo do not reach insertions yet. Tests: `tests/test_ins.py`.
+  Mendelian-violation rate 0.10. A heterozygous insertion's GQ stays below ~20 (0/1 and 1/1
+  overlap), so `RQ` is the quality of the carrier status at insertion sites (phred of 0/0
+  at a carrier) and the trio checks of `cohort-filter` and `ped-annotate` read it there: at
+  `RQ` ≥ 20 in the 30 trios, violation 0.010, ~2 apparent de novo per child, transmission
+  0.34; 2 sites `LowTransmission`, 2 confident de novo. Tests: `tests/test_ins.py`.
 
 ## Unreleased (2.8.1)
 
