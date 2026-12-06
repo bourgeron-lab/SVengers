@@ -41,7 +41,7 @@ def test_copies_at_a_site():
     modes = ("auto", "par", "x", "y")
     assert [sexes.from_store(1).at(m) for m in modes] == [2, 2, 1, 1]
     assert [sexes.from_store(2).at(m) for m in modes] == [2, 2, 2, 0]
-    assert [sexes.from_store(2, 1).at(m) for m in modes] == [2, 2, 2, 1]
+    assert [sexes.from_store(2, 1).at(m) for m in modes] == [2, 3, 2, 1]   # XXY: three PAR copies
 
 
 def test_header_round_trip():
@@ -54,3 +54,39 @@ def test_header_round_trip():
     assert sexes.read_header(text) == table
     assert sexes.header_line("B", table["B"]).endswith("PedigreeSex=1,Mismatch=1>")
     assert sexes.read_header("##fileformat=VCFv4.2\n") == {}
+
+
+def test_par_copies():
+    assert [sexes.par_copies(x, y) for x, y in ((1, 1), (2, 0), (2, 1), (1, 0), (3, 0))] == [2, 2, 3, 1, 3]
+    assert sexes.par_copies(1, -1) == 2 and sexes.par_copies(2, -1) == 2   # tables before chrY
+    assert sexes.par_copies(-1, 0) == -1
+
+
+def test_par_view_per_karyotype_and_panel():
+    """A man normalised on the panel's male profile (level 0.5) reads 0.5 in his
+    diploid PARs: scale 2. Without a panel the ratio is already in diploid units."""
+    man = sexes.par_view("chrX", 1, 1, 1, pon_applied=True)
+    assert (man.ploidy, man.scale, man.ranges) == (2, 2.0, sexes.PAR["chrX"])
+    assert (sexes.par_view("X", 1, 1, 1, pon_applied=False).scale) == 1.0
+    assert sexes.par_view("chrX", 2, 2, 0, pon_applied=True) is None     # a woman: as the rest
+    xxy = sexes.par_view("chrX", 2, 2, 1, pon_applied=True)               # female profile
+    assert (xxy.ploidy, xxy.scale) == (3, 1.0)
+    x0 = sexes.par_view("chrX", 1, 1, 0, pon_applied=True)
+    assert (x0.ploidy, x0.scale) == (1, 2.0)
+    assert sexes.par_view("chr7", 2, 1, 1, True) is None
+    assert sexes.par_view("chrY", 1, 1, 1, True) is None                  # masked in GRCh38
+    assert sexes.par_view("chrX", 1, -1, -1, True) is None
+    assert man.overlaps(2_781_000, 2_790_000) and not man.overlaps(2_781_479, 2_790_000)
+
+
+def test_apply_par_scales_the_par_bins():
+    import numpy as np
+
+    ratio = np.full(40, 0.5, np.float32)                  # 100 kb bins: PAR1 is bins 0-27
+    view = sexes.par_view("chrX", 1, 1, 1, pon_applied=True)
+    out, base = sexes.apply_par(ratio, view, 100_000, 1)
+    assert out.dtype == np.float32 and np.allclose(out[:28], 1.0) and np.allclose(out[28:], 0.5)
+    assert (base[:28] == 2).all() and (base[28:] == 1).all()
+    assert np.allclose(ratio, 0.5)                         # the stored ratio is left alone
+    same, none = sexes.apply_par(ratio, None, 100_000, 1)
+    assert same is ratio and none is None

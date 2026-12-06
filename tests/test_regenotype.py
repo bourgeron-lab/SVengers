@@ -93,3 +93,29 @@ def test_cohort_genotype_reads_the_original_baf(tmp_path):
     _store(plain, lambda pos: np.full(len(pos), 0.5))
     assert StoreGenotyper(EvidenceStore(plain), cfg).genotype_site(
         "s1", "chr1", 500_000, 600_000, "DEL")["baf_n"] == 20
+
+
+def test_cohort_genotyper_reads_a_mans_par_at_two_copies(tmp_path):
+    """A store normalised on the panel's male profile keeps a man's PAR at 0.5: the
+    cohort genotyper reads it at two copies (x 2), so a heterozygous deletion there
+    is 0/1 and the rest of the PAR 0/0; outside it, his one X."""
+    from svengers.cohort.genotyper import StoreGenotyper
+    from svengers.config import Config
+    from svengers.extract.store import EvidenceStore
+
+    path = tmp_path / "M.evidence.zarr"
+    w = EvidenceStoreWriter(path, sample="M", reference_id="x", bin_size=1000)
+    w.set_meta(mean_depth=30.0, coverage=30.0, ploidy={"chrX": 1, "chrY": 1}, pon="panel.zarr")
+    depth = np.full(4000, 15.0, np.float32)                 # 0.5: the male profile's level
+    depth[1000:1100] = 7.5                                  # het DEL in PAR1
+    depth[3200:3300] = 0.0                                  # the X deleted
+    w.write_depth("chrX", depth, depth, np.zeros(4000, bool))
+    gtr = StoreGenotyper(EvidenceStore(path), Config())
+    assert (gtr.ploidy_x, gtr.ploidy_y, gtr.ploidy_par) == (1, 1, 2)
+
+    def gt(start, end):
+        return gtr.genotype_site("s", "chrX", start, end, "DEL")["gt"]
+
+    assert gt(1_000_000, 1_100_000) == "0/1"
+    assert gt(2_000_000, 2_100_000) == "0/0"
+    assert gt(3_200_000, 3_300_000) == "1/1"                # haploid, written 1/1

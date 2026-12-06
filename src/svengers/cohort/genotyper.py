@@ -24,6 +24,7 @@ from ..genotype.clipverify import ContigReference, count_verified
 from ..genotype.likelihood import ContigData, Genotyper
 from ..genotype.refcounts import Slider, annotate, store_tracks
 from ..segment.hmm import fit_sigma0
+from ..sexes import apply_par, par_copies, par_view
 from ..variants import SOURCE_BOTH, SOURCE_DEPTH, CNVCall
 from ..vcfout import span, spec_coords
 
@@ -67,6 +68,10 @@ class StoreGenotyper:
         self.ploidy: dict[str, int] = {
             k: int(v) for k, v in dict(store.meta.get("ploidy", {})).items()
         }
+        self.ploidy_x = self.ploidy.get("chrX", self.ploidy.get("X", -1))
+        self.ploidy_y = self.ploidy.get("chrY", self.ploidy.get("Y", -1))
+        # copies in the PARs of chrX, the ploidy of their genotypes (in the table)
+        self.ploidy_par = par_copies(self.ploidy_x, self.ploidy_y)
         insert_mu = float(store.meta.get("insert_mu", 0.0))
         insert_sigma = float(store.meta.get("insert_sigma", 0.0))
         self.pe_window = int(insert_mu + 3 * insert_sigma) if insert_mu else 1000
@@ -105,7 +110,12 @@ class StoreGenotyper:
                 self._data[contig] = None
             else:
                 _raw, corr, mask = self.store.depth(contig)
-                ratio = corr / self.mean_depth
+                # the PARs of chrX at their own copies (sexes.par_view), from the
+                # stored ratio as normalised (a man's PARs on the male profile: x 2)
+                par = par_view(contig, self.ploidy.get(contig, 2), self.ploidy_x, self.ploidy_y,
+                               bool(self.store.meta.get("pon")))
+                ratio, _base = apply_par(corr / self.mean_depth, par, self.store.bin_size,
+                                         self.ploidy.get(contig, 2))
                 length = len(ratio) * self.store.bin_size
                 baf = self.store.baf(contig, 0, length, original=self.original_baf)
                 n_het = int(((baf["vaf"] > 0.15) & (baf["vaf"] < 0.85)).sum())
@@ -122,6 +132,7 @@ class StoreGenotyper:
                     het_rate=n_het / callable_bp if callable_bp else None,
                     extra_sd=self.store.pon_sd(contig),
                     pair_min_size=self.pair_min_size,
+                    par=par,
                 )
                 self._has_junctions[contig] = self.store.has_junction_evidence(contig)
         return self._data[contig]
@@ -433,8 +444,7 @@ def run_genotype(
                 n += 1
     if table is not None:
         table.save(out, store.sample, sites_list.digest,
-                   ploidy_x=gtr.ploidy.get("chrX", gtr.ploidy.get("X", -1)),
-                   ploidy_y=gtr.ploidy.get("chrY", gtr.ploidy.get("Y", -1)))
+                   ploidy_x=gtr.ploidy_x, ploidy_y=gtr.ploidy_y, ploidy_par=gtr.ploidy_par)
     logger.info("genotype: %s -> %d site genotypes (%d nominated by its own calls)",
                 store.sample, n, len(own))
     return n

@@ -39,6 +39,83 @@ def site_mode(contig: str, start: int, stop: int) -> str:
 _LINE = re.compile(r"^##" + HEADER_KEY + r"=<(.*)>$")
 
 
+def pon_profile(kind: str, ploidy: int) -> tuple[str, float]:
+    """(panel profile, level) for one contig. The level is the copy number
+    of the PROFILE / 2, not the sample's: ``normalize`` returns the ratio in
+    diploid units (ratio / panel median x level), which the HMM compares to
+    the contig's own ploidy — an XXX chrX on the female profile reads 1.5
+    against ploidy 3, an XYY chrY on the male profile 1.0 against ploidy 2."""
+    if kind == "X":
+        return ("male", 0.5) if ploidy == 1 else ("female", 1.0)
+    if kind == "Y":
+        return ("male", 0.5) if ploidy > 0 else ("female", 0.0)
+    return "all", 1.0
+
+
+@dataclass(frozen=True)
+class ParView:
+    """The pseudo-autosomal regions of chrX as the HMM and the genotypers read them.
+
+    ``ploidy``: copies there, the sample's chrX and chrY copies together (GRCh38
+    hard-masks the chrY PARs, so their reads map to chrX's). ``scale``: what turns
+    the stored copy ratio into diploid units there. With a panel of normals the
+    stored ratio is ratio / panel median x the contig's profile level (pon_profile),
+    and both profiles carry two PAR copies: a man normalised on the male profile
+    (level 0.5) reads 0.5 in his PARs, which are diploid, so his scale is 2.
+    Without a panel the ratio is already in diploid units (scale 1). The store keeps
+    the ratio as normalised, so its other readers (mosaic scan, report, filter
+    features) see a flat chrX as before."""
+
+    ranges: tuple[tuple[int, int], ...]
+    ploidy: int
+    scale: float
+
+    def overlaps(self, start: int, end: int) -> bool:
+        return any(start < e and end > b for b, e in self.ranges)
+
+
+def par_copies(x: int, y: int) -> int:
+    """Copies in the PARs of chrX: chrX and chrY copies together (y -1: XY from one
+    chrX, as from_store); -1 when chrX is unknown."""
+    if x < 0:
+        return -1
+    if y < 0:
+        y = 1 if x == 1 else 0
+    return x + y
+
+
+def par_view(contig: str, contig_ploidy: int, x: int, y: int, pon_applied: bool) -> ParView | None:
+    """The PAR view of ``contig`` for a sample with ``x`` / ``y`` chrX / chrY copies
+    (store ploidy; y -1: XY from one chrX, as from_store); None off chrX, or where the
+    PARs read like the rest of the contig (a woman: two copies, level 1)."""
+    c = contig if contig.startswith("chr") else f"chr{contig}"
+    if c != "chrX" or contig_ploidy <= 0 or x < 0:
+        return None
+    ploidy = par_copies(x, y)
+    scale = 1.0 / pon_profile("X", contig_ploidy)[1] if pon_applied else 1.0
+    if ploidy == contig_ploidy and scale == 1.0:
+        return None
+    return ParView(PAR[c], ploidy, scale)
+
+
+def apply_par(ratio, view: ParView | None, bin_size: int, contig_ploidy: int):
+    """(ratio in diploid units, per-bin baseline copies) of a contig: the PAR bins
+    (any overlap, as site_mode) scaled by ``view.scale`` at ``view.ploidy`` copies.
+    Without a view: the ratio itself and None (the contig's ploidy everywhere)."""
+    import numpy as np
+
+    if view is None:
+        return ratio, None
+    out = np.array(ratio, dtype=np.float64, copy=True)
+    base = np.full(len(out), contig_ploidy, dtype=np.int64)
+    for b, e in view.ranges:
+        b0, b1 = b // bin_size, min(-(-e // bin_size), len(out))
+        if b0 < b1:
+            out[b0:b1] *= view.scale
+            base[b0:b1] = view.ploidy
+    return out.astype(np.asarray(ratio).dtype, copy=False), base
+
+
 def parse_sex(value) -> int:
     """1 male, 2 female, 0 unknown, from a pedigree or manifest cell: 1/2, 1.0/2.0,
     M/F, male/female (any case); anything else is unknown."""
@@ -79,11 +156,14 @@ class SamplePloidy:
         return (self.pedigree_sex == 1 and not self.has_y) or (self.pedigree_sex == 2 and self.has_y)
 
     def at(self, mode: str) -> int:
-        """Copies at a site of ``mode`` (cohort.mendel.site_mode: auto, par, x, y)."""
+        """Copies at a site of ``mode`` (site_mode: auto, par, x, y); in the PARs the
+        chrX and chrY copies together (par_view)."""
         if mode == "x":
             return self.x
         if mode == "y":
             return self.y
+        if mode == "par":
+            return self.x + self.y
         return 2
 
 

@@ -200,3 +200,23 @@ def test_baf_window_is_the_mask():
             s = int(rng.integers(-10, 100_000))
             e = s + int(rng.integers(-5, 20_000))
             assert np.array_equal(_baf_window(data, s, e), vaf[(pos >= s) & (pos < e)])
+
+
+def test_par_genotypes_at_two_copies_in_a_man():
+    """chrX of one copy with a PAR of two (ratio in diploid units, sexes.apply_par):
+    a heterozygous deletion in the PAR is 0/1, CN 1."""
+    from svengers.sexes import ParView
+
+    rng = np.random.default_rng(5)
+    ratio = np.r_[rng.normal(1.0, 0.05, 50), rng.normal(0.5, 0.05, 50)]
+    ratio[20:30] = rng.normal(0.5, 0.05, 10)
+    data = _data(ratio, ploidy=1)
+    data.par = ParView(((0, 50_000),), 2, 2.0)
+    assert data.ploidy_at(20_000, 30_000) == 2 and data.ploidy_at(60_000, 70_000) == 1
+    assert data.ploidy_at(49_000, 60_000) == 2                 # overlap, as site_mode
+    call = _call(20_000, 30_000, "DEL", pe=8, sr=6)
+    Genotyper(GenotypeConfig()).genotype(call, data)
+    assert (call.gt, call.cn) == ((0, 1), 1)
+    outside = _call(60_000, 70_000, "DEL", pe=0, sr=0, source="DEPTH")
+    Genotyper(GenotypeConfig()).genotype(outside, data)
+    assert outside.gt == (0, 0)

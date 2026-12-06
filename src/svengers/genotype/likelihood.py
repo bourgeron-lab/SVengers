@@ -25,6 +25,7 @@ from scipy.special import betaln, gammaln, xlog1py, xlogy
 from scipy.stats import poisson
 
 from ..config import GenotypeConfig
+from ..sexes import ParView
 from ..variants import CNVCall
 
 logger = logging.getLogger(__name__)
@@ -147,20 +148,20 @@ def _baf_window(data: ContigData, start: int, end: int) -> np.ndarray:
     return data.baf_vaf[lo:max(lo, hi)]
 
 
-def _flank_ratio(data: "ContigData", b0: int, b1: int) -> float:
-    """Median copy ratio of the unmasked bins beside [b0, b1) (the contig's
-    baseline when none)."""
+def _flank_ratio(data: "ContigData", b0: int, b1: int, ploidy: int) -> float:
+    """Median copy ratio of the unmasked bins beside [b0, b1) (the baseline of
+    ``ploidy`` copies when none)."""
     lo, hi = max(b0 - _FLANK_BINS, 0), min(b1 + _FLANK_BINS, len(data.ratio))
     side = np.r_[lo:b0, b1:hi]
     side = side[~data.mask[side]]
-    return float(np.median(data.ratio[side])) if len(side) else data.ploidy / 2.0
+    return float(np.median(data.ratio[side])) if len(side) else ploidy / 2.0
 
 
 @dataclass
 class ContigData:
     """Per-contig evidence arrays the genotyper slices from."""
 
-    ratio: np.ndarray        # corrected copy ratio per bin
+    ratio: np.ndarray        # corrected copy ratio per bin (diploid units: PAR bins scaled, sexes.apply_par)
     mask: np.ndarray         # excluded bins
     baf_pos: np.ndarray
     baf_vaf: np.ndarray
@@ -171,6 +172,14 @@ class ContigData:
     het_rate: float | None = None  # clear hets per bp on the contig; None: no paralog check
     pair_min_size: int = 2**62   # smallest event the reference pair channel informs (5 insert sigmas)
     extra_sd: np.ndarray | None = None  # per-bin relative population spread (PoN variance mode)
+    par: ParView | None = None   # the PARs where they have their own copies (a man's chrX)
+
+    def ploidy_at(self, start: int, end: int) -> int:
+        """Copies at [start, end): the PARs' for an event overlapping one (as
+        sexes.site_mode, which the cohort VCF's genotype ploidy follows)."""
+        if self.par is not None and self.par.overlaps(start, end):
+            return self.par.ploidy
+        return self.ploidy
 
 
 class Genotyper:
@@ -219,15 +228,16 @@ class Genotyper:
         haploid_cov = data.mean_depth / 2.0
 
         use_ref = self.config.ref_channel and not np.isnan(call.ref_reads)
-        genotypes = self._genotypes(data.ploidy)
-        logp = self._priors(data.ploidy).copy()
+        ploidy = data.ploidy_at(call.start, call.end)
+        genotypes = self._genotypes(ploidy)
+        logp = self._priors(ploidy).copy()
         # reference channel: the beta-binomial on alt / (alt + reference) tells
         # the carrier genotypes apart (het against hom), entered relative to the
         # best of them so that it never moves a site towards 0/0 by itself
         ref_terms = None
         if use_ref:
             carriers = [d for _gt, d in genotypes if d > 0]
-            bb = {d: self._ref_loglik(call, d, data) for d in carriers}
+            bb = {d: self._ref_loglik(call, d, data, ploidy) for d in carriers}
             top = max(bb.values()) if bb else 0.0
             ref_terms = {d: bb[d] - top for d in carriers}
         # sub-bin dilution: a 100 bp event only shifts its 1 kb bin's depth by
@@ -238,8 +248,8 @@ class Genotyper:
         bg_shift = 0.0   # site background minus mismap term, 0/0 only, for call.gl
         for i, (_gt, dosage) in enumerate(genotypes):
             if len(ratio):
-                expected = expected_ratio(dosage, call.svtype, data.ploidy)
-                baseline = data.ploidy / 2.0
+                expected = expected_ratio(dosage, call.svtype, ploidy)
+                baseline = ploidy / 2.0
                 diluted = baseline + (expected - baseline) * dilution
                 logp[i] += _ratio_loglik(ratio, diluted, data.sigma0, xsd)
             if call.source != "DEPTH" or support > 0 or use_ref:
@@ -262,13 +272,13 @@ class Genotyper:
                 logp[i] += _nb_loglik(support, rate, alpha)
             if ref_terms is not None and dosage > 0:
                 logp[i] += ref_terms[dosage]
-            logp[i] += self._baf_loglik_safe(hets, dosage, call.svtype, data.ploidy)
+            logp[i] += self._baf_loglik_safe(hets, dosage, call.svtype, ploidy)
 
         # how firmly the data alone (flat prior) rule out the event: a parent
         # with no junction read at a small deletion is 0/0 GQ ~45 by the
         # het prior only, which made inherited polymorphisms missed in both
         # parents look like confirmed de novo
-        lik = logp - self._priors(data.ploidy)
+        lik = logp - self._priors(ploidy)
         lik -= lik.max()
         gl = lik.copy()
         gl[0] += bg_shift
@@ -307,7 +317,7 @@ class Genotyper:
                 cover = (np.minimum((idx + 1) * data.bin_size, call.end)
                          - np.maximum(idx * data.bin_size, call.start))
                 frac = np.clip(cover / data.bin_size, 0.0, 1.0)[:, None]
-                base = _flank_ratio(data, b0, b1)
+                base = _flank_ratio(data, b0, b1, ploidy)
             else:
                 frac, base = np.ones((len(ratio), 1)), 0.0
             expected = base * (1 - frac) + (states / 2.0)[None, :] * frac
@@ -327,7 +337,7 @@ class Genotyper:
             call.n_bins = int(b1 - b0)
             call.masked_frac = float(sel_mask.mean())
 
-    def _ref_loglik(self, call: CNVCall, dosage: int, data: ContigData) -> float:
+    def _ref_loglik(self, call: CNVCall, dosage: int, data: ContigData, ploidy: int) -> float:
         """Beta-binomial junction term on alt / (alt + reference), reads and
         (for events of at least `pair_min_size`) pairs."""
         c = self.config
@@ -341,7 +351,7 @@ class Genotyper:
                 continue
             rho, kappa, eps2 = c.ref_params(call.size, name)
             eps0 = c.ref_eps0_reads if name == "reads" else c.ref_eps0_pairs
-            p = alt_fraction(dosage, data.ploidy, call.svtype, rho, eps0, eps2)
+            p = alt_fraction(dosage, ploidy, call.svtype, rho, eps0, eps2)
             ll += _bb_loglik(int(alt), max(total, int(alt)), p,
                              c.ref_kappa0 if dosage == 0 else kappa)
         return ll

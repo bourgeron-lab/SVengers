@@ -340,6 +340,12 @@ on the panel's sex-informative bins, X heterozygosity, BAF): XXY gets chrX 2 / c
 chrX 3, XYY chrY 2, X0 chrX 1 / chrY 0; an intermediate or unreadable karyotype keeps the
 threshold rule. The threshold rule read an XXY as a man and an XXX as a woman, and their
 extra X came out as ~170-240 fragmented chrX calls while a deletion of one X was missed.
+**Pseudo-autosomal regions.** GRCh38 hard-masks the chrY PARs, so a man's chrY PAR reads map
+to chrX: chrX's PARs carry the chrX and chrY copies together (two in a man and a woman,
+three in an XXY, one in an X0), and the HMM and both genotypers read them at those copies
+(before 3.0 a man's PARs were read at one copy, and a heterozygous deletion there fell
+halfway between states). With `--pon` the stored ratio of a man's PARs stays at the male
+profile's level (0.5, as the rest of his chrX) and is doubled where it is read.
 **Whole autosomes** at 1 or 3 copies get their own baseline too: ≥ 85 % of the
 chromosome's 1 Mb windows (≥ 20 informative, uncovered gaps skipped) at the same integer
 copy number, confirmed by the BAF (median |BAF − 0.5| > 0.12 over ≥ 200 heterozygous sites
@@ -884,10 +890,12 @@ contradicts (a man without one, a woman with one), and the log names those sampl
 
 - a man's genotype on chrX and chrY outside the PARs is **haploid** (`0` or `1`) and counts
   one allele in `AN` and `AC`; a woman has no genotype on chrY outside the PARs (`.`, not in
-  `NS` or `AN`); in the PARs every sample is diploid. Before 3.0 a man's `1/1` counted twice
-  and women were 0/0 on chrY. The report and the family export still show a man's `1` as
-  `1/1`;
-- HWE on chrX is tested on **female founders only**; on chrY there is no HWE test;
+  `NS` or `AN`); in the PARs every sample is diploid (an XXY too: `AN` counts the alleles of
+  the written GT). Before 3.0 a man's `1/1` counted twice and women were 0/0 on chrY. The
+  report and the family export still show a man's `1` as `1/1`;
+- HWE on chrX is tested on **female founders only**, and in the PARs on the founders whose
+  genotype was called at two copies: men too, once their tables come from `genotype` ≥ 3.0
+  (`ploidy_par` in the table); on chrY there is no HWE test;
 - `HighCarrierFrac` uses **each sex's carrier fraction**: pooled, a junction artefact
   carried by 96 % of the women and half of the men sat at 0.6-0.75 of the cohort, under
   the threshold;
