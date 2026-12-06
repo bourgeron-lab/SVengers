@@ -159,10 +159,10 @@ svengers filter out/S1/S1.svengers.vcf.gz --store out/S1/S1.evidence.zarr \
 svengers mosaic out/S1/S1.evidence.zarr --out out/S1/S1.mosaic.tsv
 ```
 
-On a run (`samples/<S>/` directories), `svengers bnd --run-dir out --fasta ref.fa` adds the
-translocation and inversion junctions and the mechanism of terminal losses
-([section 8](#8-translocations-inversions-and-terminal-losses-svengers-bnd)); the Nextflow
-workflow runs it before the report (`--bnd false` to skip; it needs the `filter` step in
+On a run (`samples/<S>/` directories), `svengers bnd --run-dir out --fasta ref.fa
+--pedigree fam.ped` adds the translocation and inversion junctions and the mechanism of
+terminal losses ([section 8](#8-translocations-inversions-and-terminal-losses-svengers-bnd));
+the Nextflow workflow runs it before the report, with its `--pedigree` (`--bnd false` to skip; it needs the `filter` step in
 the same run).
 
 - `my_site.toml` holds your reference paths (see [Configuration](#configuration)); the
@@ -819,7 +819,12 @@ insertions in the 30 children (17 genotype-only, 36 weak).
 Filtered calls of all samples are clustered into cohort sites, DEL, DUP and INV
 separately, contig by contig. A call joins a cluster only if it is compatible with the cluster's
 running **centroid** (median start and end of its members), never by transitive chaining,
-so that nearby distinct events are not fused:
+so that nearby distinct events are not fused. A site is written at the median of its precise
+members (of all of them when none is precise): an imprecise call's ends are off by up to an
+insert size or a depth bin, and the median over all members put inversion sites past the
+30 bp within which their carriers' clips are verified. Calls are swept in (start, end,
+sample) order, so the sites do not depend on the order of the input VCFs (before 3.0, ties
+at one start were swept in input order):
 
 - precise calls: reciprocal overlap ≥ 0.8 and both ends within max(150 bp, min(10 % of the
   size, 1 kb));
@@ -937,9 +942,12 @@ discordant pairs is `WeakSupport` whatever its copy ratio: a real tandem duplica
 everted pairs (91 % of the transmitted carriers with a call of their own at 1-10 kb do),
 a coverage wave raises the ratio without them.
 
-`svengers pon artifacts` turns a cohort VCF into a recurrent-artefact BED (founder AF ≥ 0.03
-with HWE p ≤ 1e-6, or ≥ 3 nominators with discordance ≥ 0.5), which `filter --artifact-bed`
-applies to later runs.
+`svengers pon artifacts` turns a cohort VCF into a recurrent-artefact BED, which
+`filter --artifact-bed` applies to later runs. It uses cohort-filter's `CohortArtifact` rules:
+founder AF > 0.03 with HWE p < 1e-6, or ≥ 3 nominating samples of which re-genotyping keeps
+fewer than half as carriers. More carriers than nominators does not count: that is the
+genotyper being more sensitive than per-sample calling (before 3.0 the absolute discordance
+counted, and flagged PMS's causal SHANK3 deletion: 6 nominators, 64 carriers).
 
 ### 6. Pedigree annotation (`svengers ped-annotate`)
 
@@ -1056,8 +1064,10 @@ the evidence stores of a whole run, without the CRAMs:
    the breakpoints and a *fold-back* when on one side only (one junction of an inverted
    duplication). Junctions need 4 pairs of mean MAPQ ≥ 20.
 2. **Run-level flags.** A 10 kb locus joined to ≥ 10 distinct loci over the run is a
-   repeat (`promiscuous`), and two loci joined in ≥ 5 genomes (or 1 %) an artefact or a
-   common variant (`recurrent`); a translocation is private or shared by a family. A
+   repeat (`promiscuous`), and two loci joined in ≥ 5 families (or 1 % of them;
+   `--pedigree`, each genome its own family without one) an artefact or a common variant
+   (`recurrent`); a translocation is private or shared by a family, whose sequenced
+   relatives counted one each before 3.0. A
    recurrent same-strand junction with ≥ 12 pairs is a common inversion (`common`, kept):
    on 633 trios, 74 % of them sit at loci a child without a carrier parent carries at
    most a quarter as often as the run (17q21.31 H2 among them), 4 % at loci it carries as
@@ -1599,7 +1609,7 @@ duplications 0.083).
 | `svengers filter` | hard filters + calibrated `SQ` score → filtered VCF (and feature matrix) |
 | `svengers tensors` | per-call multi-channel tracks from the store (`.npz`), input of the planned CNN second opinion |
 | `svengers mosaic` | chromosomal-scale mosaic and constitutional segments from a store, or a whole run (`--run-dir`) |
-| `svengers bnd` | translocation and inversion junctions of a run, and the mechanism of its terminal losses (`--run-dir`, `--fasta`, `--jobs`) |
+| `svengers bnd` | translocation and inversion junctions of a run, and the mechanism of its terminal losses (`--run-dir`, `--fasta`, `--pedigree`, `--jobs`) |
 | `svengers wave` | write the wave QC score into stores called before schema 0.4 (`--run-dir`, `--force`, `--jobs`) |
 | `svengers baf` | rewrite the BAF of stores from SNV VCFs, PASS, no QUAL threshold (`STORE --vcf`, `--manifest`, `--min-dp`, `--force`, `--jobs`) |
 | `svengers regenotype` | recompute GT/GQ/CN/CNQ/RD/BAFN/BAFDEV of a sample's calls from its store (after `svengers baf`) |

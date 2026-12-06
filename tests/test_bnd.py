@@ -98,6 +98,52 @@ def test_flags_promiscuous_recurrent_subtelomeric_unplaced():
     assert by["T_parent"][0].flag == ""
 
 
+def test_recurrence_counts_families():
+    """A translocation carried by five members of one family (a balanced
+    grandparent, parent and siblings, and the unbalanced child) is a family's,
+    not a recurrent artefact; in five families it is recurrent. Without a
+    pedigree every genome is a family of its own."""
+    def run(family=None, fams=1):
+        by = {f"F{k}_{i}": [_bnd(f"F{k}_{i}", "chr8", 119_479_750, "chr22", 47_821_250 + i)]
+              for k in range(fams) for i in range(BND_RECURRENT_MIN)}
+        fam = {s: s.split("_")[0] for s in by} if family else None
+        flag_junctions(by, LENGTHS, fam)
+        return {b.flag for bnds in by.values() for b in bnds}
+
+    assert run() == {"recurrent"}
+    assert run(family=True) == {""}
+    assert run(family=True, fams=BND_RECURRENT_MIN) == {"recurrent"}
+
+
+def test_terminal_loss_reads_the_internal_span(tmp_path):
+    """A filtered VCF writes POS on the padding base: the loss starts one
+    base after it (it started on the padding base)."""
+    import pysam
+
+    from svengers.bnd import _pass_calls
+    from svengers.vcfout import add_coords_line, sv_record
+
+    h = pysam.VariantHeader()
+    add_coords_line(h)
+    h.contigs.add("chr22", length=LENGTHS["chr22"])
+    h.info.add("SVTYPE", "1", "String", "t")
+    h.info.add("SVLEN", "1", "Integer", "l")
+    h.info.add("END", "1", "Integer", "e")
+    h.filters.add("LowSQ", None, None, "low")
+    vcf = tmp_path / "S.filtered.vcf.gz"
+    with pysam.VariantFile(str(vcf), "wz", header=h) as out:
+        for start, end, svtype, flt in ((47_821_250, 50_818_000, "DEL", "PASS"),
+                                        (30_000_000, 30_500_000, "DUP", "PASS"),
+                                        (40_000_000, 40_100_000, "DEL", "LowSQ")):
+            r = sv_record(out, "chr22", start, end, svtype)
+            r.filter.add(flt)
+            out.write(r)
+    losses, gains, pieces = _pass_calls(vcf)
+    assert losses == [("chr22", 47_821_250, 50_818_000)]
+    assert gains == [("chr22", 30_000_000, 30_500_000)]
+    assert pieces == [("chr22", 47_821_250, 50_818_000), ("chr22", 40_000_000, 40_100_000)]
+
+
 def test_recurrent_same_strand_junction_with_support_is_a_common_inversion():
     """In many genomes, a same-strand junction with 12 pairs or more is a
     common inversion (17q21.31 H2); weaker ones and inter-chromosomal ones

@@ -143,6 +143,11 @@ def test_svd_denoising_removes_batch_wave_keeps_cnv(tmp_path):
 
 
 def test_artifacts_bed(tmp_path):
+    """cohort-filter's CohortArtifact rules: common with an HWE failure, or
+    nominators re-genotyping does not reproduce. More carriers than
+    nominators is the genotyper's sensitivity, not an artifact (PMS's causal
+    SHANK3 deletion: 6 nominators, 64 carriers; INFO/GTR_DISC, absolute, is
+    9.7 there)."""
     h = pysam.VariantHeader()
     h.add_line("##source=svengers-1.3.3")  # legacy: POS = start + 1, END = end + 1
     h.contigs.add("chr1", length=1_000_000)
@@ -150,22 +155,27 @@ def test_artifacts_bed(tmp_path):
         ("SVTYPE", "1", "String", "t"), ("END", "1", "Integer", "e"),
         ("AF", "A", "Float", "af"), ("HWE_P", "1", "Float", "p"),
         ("GTR_DISC", "1", "Float", "d"), ("NSAMPLES", "1", "Integer", "n"),
+        ("NCARRIER", "1", "Integer", "c"),
     ):
         h.info.add(*line)
     vcf_path = tmp_path / "cohort.vcf.gz"
     with pysam.VariantFile(str(vcf_path), "wz", header=h) as out:
         specs = [
-            (1000, 2000, 0.10, 1e-9, 0.0, 10),   # artifact: common + HWE failure
-            (5000, 6000, 0.10, 0.5, 0.0, 10),    # common but HWE fine -> keep
-            (8000, 9000, 0.01, 0.5, 0.8, 5),     # discordant nominators -> artifact
-            (12000, 13000, 0.01, 0.5, 0.0, 2),   # rare and clean -> keep
+            (1000, 2000, 0.10, 1e-9, 10, 10),    # artifact: common + HWE failure
+            (5000, 6000, 0.10, 0.5, 10, 10),     # common but HWE fine -> keep
+            (8000, 9000, 0.01, 0.5, 5, 1),       # 4 of 5 nominators lost -> artifact
+            (12000, 13000, 0.01, 0.5, 2, 2),     # rare and clean -> keep
+            (15000, 16000, 0.01, 0.5, 6, 64),    # more carriers than nominators -> keep
+            (18000, 19000, 0.01, 1e-9, 5, 1),    # rare HWE failure, nominators lost -> GTR_DISC
+            (21000, 22000, 0.01, 0.5, 4, 2),     # half the nominators kept: not above 0.5 -> keep
         ]
-        for start, end, af, hwe, disc, ns in specs:
+        for start, end, af, hwe, ns, ncar in specs:
             rec = out.new_record(
                 contig="chr1", start=start, stop=end, alleles=("N", "<DEL>")
             )
             rec.info.update(
-                SVTYPE="DEL", AF=(af,), HWE_P=hwe, GTR_DISC=disc, NSAMPLES=ns
+                SVTYPE="DEL", AF=(af,), HWE_P=hwe, NSAMPLES=ns, NCARRIER=ncar,
+                GTR_DISC=round(abs(ns - ncar) / ns, 4),
             )
             out.write(rec)
     pysam.tabix_index(str(vcf_path), preset="vcf", force=True)
@@ -173,9 +183,18 @@ def test_artifacts_bed(tmp_path):
     out_bed = tmp_path / "artifacts.bed"
     n = artifacts_bed(vcf_path, out_bed)
     lines = out_bed.read_text().strip().splitlines()
-    assert n == 2 and len(lines) == 2
-    starts = {int(line.split("\t")[1]) for line in lines}
-    assert starts == {1000, 8000}
+    assert n == 3 and len(lines) == 3
+    reasons = {int(line.split("\t")[1]): line.split(";")[-1] for line in lines}
+    assert reasons == {1000: "HWE", 8000: "GTR_DISC", 18000: "GTR_DISC"}
+
+    # a sites VCF or an older cohort VCF without NCARRIER: refused
+    h2 = h.copy()
+    h2.info.remove_header("NCARRIER")
+    old = tmp_path / "old.vcf"
+    with pysam.VariantFile(str(old), "w", header=h2):
+        pass
+    with pytest.raises(ValueError, match="NCARRIER"):
+        artifacts_bed(old, tmp_path / "old.bed")
 
 
 def test_modal_statistics_ignore_cnv_carriers():

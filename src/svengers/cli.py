@@ -351,6 +351,8 @@ def bnd(
     run_dir: Path = typer.Option(..., "--run-dir", help="Run directory (samples/<S>/<S>.evidence.zarr)"),
     fasta: Path = typer.Option(..., help="Reference FASTA (.fai: contig order of the stores' mate index)"),
     jobs: int = typer.Option(0, help="Worker processes (0 = every allowed CPU)"),
+    pedigree: Optional[Path] = typer.Option(
+        None, help="PED file: a junction is recurrent in >= 5 families (1 % of them), not genomes"),
 ) -> None:
     """Translocation and inversion junctions and the mechanism of terminal losses, from
     the stores: <S>.bnd.tsv, <S>.bnd.vcf.gz and <S>.terminal.tsv beside each store."""
@@ -359,7 +361,7 @@ def bnd(
     from .bnd import run_bnd
     from .parallel import resolve_jobs
 
-    n, n_bnd, terminal = run_bnd(run_dir, fasta, jobs=resolve_jobs(jobs))
+    n, n_bnd, terminal = run_bnd(run_dir, fasta, jobs=resolve_jobs(jobs), pedigree=pedigree)
     mech = Counter(t.mechanism for t in terminal)
     typer.echo(f"{n} samples, {n_bnd} junctions kept, {len(terminal)} terminal losses "
                f"({', '.join(f'{k} {v}' for k, v in sorted(mech.items()))})")
@@ -695,10 +697,12 @@ def pon_artifacts(
     cohort_vcf: Path = typer.Argument(..., help="Cohort VCF from `svengers cohort-filter`"),
     out: Path = typer.Option(..., help="Output artifact BED"),
     min_af: float = typer.Option(0.03, help="Founder AF above which HWE failures are artifacts"),
-    max_hwe_p: float = typer.Option(1e-6),
-    min_gtr_disc: float = typer.Option(0.5),
+    max_hwe_p: float = typer.Option(1e-6, help="HWE p-value below which a common site is an artifact"),
+    min_gtr_disc: float = typer.Option(
+        0.5, help="Share of the nominating samples (>= 3) re-genotyping must lose for an artifact "
+                  "(fewer carriers than nominators only, as cohort-filter's CohortArtifact)"),
 ) -> None:
-    """Derive the recurrent-artifact BED from a cohort VCF."""
+    """Derive the recurrent-artifact BED from a cohort VCF (cohort-filter's CohortArtifact rules)."""
     from .cohort.pon import artifacts_bed
 
     n = artifacts_bed(
