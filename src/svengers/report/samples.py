@@ -62,7 +62,7 @@ def big_cnv_counts(events: list[dict]) -> Counter:
     one family page (a sample belongs to one family, so it is its count)."""
     n: Counter = Counter()
     for e in events:
-        if (e["filter"] == "PASS" and e.get("own") == "PASS"
+        if (e["filter"] == "PASS" and e.get("own") == "PASS" and e.get("svtype", "DEL") != "INV"
                 and e["end"] - e["pos"] >= BIG_CNV_SIZE):
             for m in e["carriers"]:
                 n[m] += 1

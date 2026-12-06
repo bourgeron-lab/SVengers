@@ -895,7 +895,7 @@ contradicts (a man without one, a woman with one), and the log names those sampl
   one allele in `AN` and `AC`; a woman has no genotype on chrY outside the PARs (`.`, not in
   `NS` or `AN`); in the PARs every sample is diploid (an XXY too: `AN` counts the alleles of
   the written GT). Before 3.0 a man's `1/1` counted twice and women were 0/0 on chrY. The
-  report and the family export still show a man's `1` as `1/1`;
+  family pages and the export show the genotypes as written (`1`; `1/1` before 3.0);
 - HWE on chrX is tested on **female founders only**, and in the PARs on the founders whose
   genotype was called at two copies: men too, once their tables come from `genotype` ≥ 3.0
   (`ploidy_par` in the table); on chrY there is no HWE test;
@@ -924,8 +924,10 @@ RD ~0.75; inherited: PE ~10, RD ~0.6), up to thousands per child on one flowcell
 carrier genotype ≥ 1 kb with no discordant pair and a copy ratio that does not support
 its type (DEL RD > 0.75, > 0.62 from 10 kb; DUP RD < 1.25) gets `FT=WeakSupport`; at such
 a record the other samples get `FT=PASS` (or `.` when not genotyped). `GT` is unchanged and
-the site filters above use it, so the PASS site set is the same; `ped-annotate`, the trio
-benchmarks and `bench cohort` read a `WeakSupport` genotype as missing. On dataset_paper
+the site filters above use it, so the PASS site set is the same; `ped-annotate`'s trios,
+the trio benchmarks, `bench cohort`, and from 3.0 the report and the family export read a
+`WeakSupport` genotype as missing (`ped-annotate`'s count of carriers in other families
+does not: see below). On dataset_paper
 this takes the median de novo per child from 19 to 15 (103 to 65 at wave ≥ 0.20) and the
 recurrent de novo sites from 1,401 to 1,012, for 2-8 % of the inherited genotypes ≥ 1 kb.
 Below 1 kb split reads are the main evidence and no genotype is flagged.
@@ -975,7 +977,10 @@ properties of the true ones hold: the child's own call is PASS; neither parent h
 of the same type at the site (any FILTER: a LowSQ parental call is the evidence the forced
 0/0 missed; report column `parent_call`); and at most max(`--max-other-carriers` 2,
 `--max-other-carrier-frac` 0.005 × pedigree samples) samples outside the family carry the
-site (`other_carriers`), the fraction holding only from 10 kb (`--max-other-frac-min-size`;
+site (`other_carriers`: any non-reference genotype, a low GQ or `WeakSupport` included,
+since a site many unrelated samples carry weakly is shared; counting only the confident
+ones confirmed 11 more PASS deletions and duplications on dataset_paper, every one at such
+a site), the fraction holding only from 10 kb (`--max-other-frac-min-size`;
 a smaller site with carriers in other families is a polymorphism both parents' calls
 missed: 262 of 275 deletions under 1 kb confirmed on dataset_paper before this limit had 6
 to 10). The other GQ-confident de novo with a call of the child are
@@ -1128,11 +1133,18 @@ report warns about samples without one and stops when none has one
 
 With `--family-events`, each family of ≤ 20 members gets `families/<FID>/events.html`: one
 row per biological event carried by a member, filterable by chromosome, type, validation
-status and own-call status, sortable, opened from disk. Each row has:
+status and own-call status, sortable, opened from disk. From 3.0 the pages hold the
+inversion sites as well as the deletions and duplications (dataset_paper: a median of 63
+confident PASS inversions per genome, against 757 deletions and 72 duplications); the
+cohort tables of the report (de novo per family, carrier load, rare sites aside) stay on
+the copy-number events their thresholds were set on, since the trio rules have not been
+calibrated on inversions (dataset_paper: 2,404 confirmed de novo inversions in 75
+children, 1,446 in one). Insertions are not shown yet. Each row has:
 
 - **one row per event**: overlapping or adjacent sites carried by the same members are
-  merged (`--no-collapse-events` keeps one row per site); mosaic fragments fold into their
-  mosaic segment's row. The row's inheritance is that of its sites: the GQ-confident de
+  merged (`--no-collapse-events` keeps one row per site), inversions excepted: what an
+  inversion does is at its breakpoints, which a merged span would move; mosaic fragments
+  fold into their mosaic segment's row. The row's inheritance is that of its sites: the GQ-confident de
   novo labels vote as one, weighted by length, and when they cover at least as much of the
   row as the leading other label the row shows the strongest of them (`denovo` before
   `denovo_weak` and `denovo_genotype_only`); otherwise the vote is by count, a low-GQ
@@ -1145,10 +1157,14 @@ status and own-call status, sortable, opened from disk. Each row has:
   (`--clingen-regions`, `--clingen-genes`: recurrent regions such as 15q11.2q13, 16p11.2 or
   22q11.2, and gene HI/TS scores), GeneTrek NDD tiers (`--ndd-tsv`) for the genes ClinGen
   has not scored; high ≥ 0.90, moderate ≥ 0.45, benign −1.00 (inside a region curated
-  "dosage sensitivity unlikely"). It is not an ACMG classification;
-- **inheritance**, carrier genotypes `GT:GQ:SQ` per member (a carrier needs
-  GQ ≥ `--min-carrier-gq`, 20), whether a member has its **own call** or only a
-  re-genotyped one, re-genotyped CN support, segmental-duplication and LCR overlap
+  "dosage sensitivity unlikely"). It is not an ACMG classification. An inversion changes no
+  dosage: only the coding genes one of its breakpoints cuts score, each as an intragenic
+  duplication (a possible loss of function: 0.45 for an HI 3 or dominant NDD gene);
+- **inheritance**, carrier genotypes `GT:GQ:SQ` per member, haploid where the member has
+  one copy (a carrier needs GQ ≥ `--min-carrier-gq`, 20; a `WeakSupport` genotype reads as
+  missing), whether a member has its **own call** or only a re-genotyped one,
+  re-genotyped CN support against the carrier's copies (a man's chrX deletion is CN 0; none
+  for an inversion), segmental-duplication and LCR overlap
   (`--segdup-bed`, `--lcr-bed`), cohort carrier fraction and reference-cohort frequency;
 - **carrier QC alerts**: wave above 0.128 (computed without the row's chromosome, which a
   large CNV can make oscillate on its own), PASS carrier load ≥ 5× the cohort median, de
@@ -1157,7 +1173,8 @@ status and own-call status, sortable, opened from disk. Each row has:
 - **de novo alerts**: "< 1 kb" and "recurrent (n families)" below 10 kb, which covered all
   7 false high-impact de novo rows of a 63-row IGV review and none of the 56 true ones;
 - an optional **sub-threshold NDD tier**: own calls rejected by SQ alone with a clear copy
-  number (DEL CN ≤ 1 or DUP CN ≥ 3, GQ ≥ 90, ≥ 1 kb) in an established NDD gene, private to
+  number (DEL CN ≤ 1 or DUP CN ≥ 3, CN 0 or ≥ 2 on a man's chrX and chrY outside the
+  PARs, GQ ≥ 90, ≥ 1 kb) in an established NDD gene, private to
   the family, shown greyed for review; at most 3 per genome, none for wavy genomes or for
   genomes whose ID starts with a `--low-quality-prefix`. The same tier keeps **large
   duplications** whatever their genes: a carrier's sub-threshold DUP pieces joined across
@@ -1184,7 +1201,8 @@ and INFO evidence), `<FID>.svengers.qc.tsv` (per-member QC: wave, carrier load, 
 count, karyotype, flag codes), `<FID>.svengers.json` (schema and caller versions) and, with
 pyarrow (`pip install svengers[parquet]`), `<FID>.svengers.parquet` (the same rows in long
 form, one line per row × member, typed, with the own call's full evidence: PE, SR, CG, RD,
-CNQ, CIPOS/CIEND). `svengers site-map OLD.vcf.gz NEW.vcf.gz` follows cohort sites across a
+CNQ, CIPOS/CIEND); its rows follow the karyotype order of the contigs (chr1, chr2, ...,
+chr10; a string order before 3.0). `svengers site-map OLD.vcf.gz NEW.vcf.gz` follows cohort sites across a
 re-merge (same, moved, split, merged, lost, new), for validations keyed on a site. Format:
 [docs/EXPORT.md](docs/EXPORT.md).
 

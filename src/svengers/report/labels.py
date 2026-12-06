@@ -28,7 +28,29 @@ def _inherit_fr(v: str) -> str:
 
 
 _NALT_GT = {-1: "./.", 0: "0/0", 1: "0/1", 2: "1/1"}
+_NALT_GT_HAPLOID = {-1: ".", 0: "0", 2: "1"}
 
 
-# the report reads copy-number events only; inversions (v2.7) stay in the VCFs for now
+def gt_text(nalt: int, copies: int = 2) -> str:
+    """A genotype as the family pages and the export show it, from the genotype
+    matrix (``nalt``: -1 missing, a haploid carrier counted 2) and the sample's
+    copies at the site: haploid with one copy (a man's chrX outside the PARs, his
+    chrY), as the VCFs write it from v3.0; missing with none (a woman on chrY)."""
+    if copies == 1:
+        return _NALT_GT_HAPLOID.get(nalt, _NALT_GT.get(nalt, "./."))
+    if copies == 0:
+        return "."
+    return _NALT_GT.get(nalt, "./.")
+
+
+def carries(gt: str) -> bool:
+    """A displayed genotype with a non-reference allele (0/1, 1/1, 1)."""
+    return "1" in gt.split("/")
+
+
+# the copy-number events: per-sample load, de novo tables, rare sites, sub-threshold
+# and depth rows, all calibrated on them
 CNV_TYPES = ("DEL", "DUP")
+# the sites the report reads: inversions (called since v2.7) reach the family pages
+# and the export from v3.0, with their inheritance; insertions are not shown yet
+REPORT_TYPES = ("DEL", "DUP", "INV")

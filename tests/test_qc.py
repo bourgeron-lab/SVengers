@@ -1650,3 +1650,92 @@ def test_store_clip_rate_prefers_the_recorded_value(tmp_path):
     root = _store(tmp_path, {"chr1": 6_000})
     assert store_clip_rate(SimpleNamespace(meta=dict(root.attrs), root=root)) == pytest.approx(100.0)
     assert store_clip_rate(SimpleNamespace(meta={"clip_rate": 3145.3}, root=root)) == 3145.3
+
+
+def test_inversion_impact_reads_the_genes_its_breakpoints_cut(tmp_path):
+    """A balanced inversion changes no dosage: a gene inside it scores nothing, a gene
+    one of its breakpoints cuts is scored as an intragenic duplication (2I)."""
+    from svengers.export import impact_fields
+    from svengers.report import _GeneIndex, _impact_points
+
+    gff, tsv = _genetrek_fixture(tmp_path)
+    idx = _GeneIndex(gff, tsv)
+    whole = idx.impact("chr22", 90_000, 170_000, "INV")           # SHANK3 inside, not cut
+    assert whole == (-0.60, "-0.60 — aucun gène coupé")
+    assert impact_fields(whole[1])[1] == "none"
+    cut = idx.impact("chr22", 130_000, 250_000, "INV")            # cuts SHANK3, RECG inside
+    assert cut[0] == 0.45 and "INV coupe SHANK3" in cut[1]
+    assert _impact_points(cut[1]) == cut[0] and impact_fields(cut[1])[1] == "moderate"
+    both = idx.impact("chr22", 210_000, 310_000, "INV")           # cuts RECG and CANDG
+    assert both[0] == 0.15 and "INV coupe" in both[1]
+    plain = idx.impact("chr22", 450_000, 510_000, "INV")          # cuts PLAIN (no evidence)
+    assert plain == (0.0, "+0.00 — faible · coupe PLAIN")
+    assert idx.impact("chr22", 90_000, 170_000, "DEL")[0] == 1.00  # DEL unchanged
+
+
+def test_genotype_text_follows_the_copies():
+    from svengers.report.labels import carries, gt_text
+
+    assert [gt_text(n) for n in (-1, 0, 1, 2)] == ["./.", "0/0", "0/1", "1/1"]
+    assert [gt_text(n, 1) for n in (-1, 0, 2)] == [".", "0", "1"]
+    assert gt_text(-1, 0) == "." and gt_text(2, 3) == "1/1"
+    assert [carries(g) for g in ("0/1", "1/1", "1", "0", "0/0", "./.", ".")] == [
+        True, True, True, False, False, False, False]
+
+
+def test_read_cohort_vcf_weak_genotypes_inversions_and_ploidy(tmp_path):
+    """FORMAT/FT=WeakSupport reads as missing, as ped-annotate reads it; inversion
+    sites are read (family pages and export); the samples' ploidy comes from the
+    cohort header."""
+    import pysam
+
+    from svengers.report.cohortvcf import _read_cohort_vcf, cohort_ploidy, site_copies
+    from svengers.sexes import SamplePloidy, header_line
+
+    hdr = pysam.VariantHeader()
+    hdr.contigs.add("chr1", length=10_000_000)
+    for k in ("DEL", "INV", "INS"):
+        hdr.add_line(f'##ALT=<ID={k},Description="{k}">')
+    hdr.add_line(header_line("man", SamplePloidy(1, 1)))
+    hdr.add_line(header_line("woman", SamplePloidy(2, 0)))
+    hdr.info.add("SVTYPE", "1", "String", "type")
+    for key, typ in (("AF", "Float"), ("NS", "Integer"), ("NCARRIER", "Integer"),
+                     ("HWE_P", "Float"), ("RESCUE", "String")):
+        hdr.info.add(key, "1", typ, key)
+    hdr.formats.add("GT", "1", "String", "Genotype")
+    hdr.formats.add("FT", "1", "String", "Filter")
+    hdr.formats.add("GQ", "1", "Integer", "Genotype quality")
+    for s in ("man", "woman"):
+        hdr.add_sample(s)
+    path = tmp_path / "cohort.vcf.gz"
+    with pysam.VariantFile(str(path), "wz", header=hdr) as vf:
+        for start, svtype, fts in ((1_000_000, "DEL", ("PASS", "WeakSupport")),
+                                   (2_000_000, "INV", (".", "PASS")),
+                                   (3_000_000, "INS", ("PASS", "PASS"))):
+            rec = vf.new_record(contig="chr1", start=start, stop=start + 5_000,
+                                alleles=("N", f"<{svtype}>"))
+            rec.info["SVTYPE"] = svtype
+            for s, ft in zip(("man", "woman"), fts, strict=True):
+                rec.samples[s]["GT"], rec.samples[s]["FT"], rec.samples[s]["GQ"] = (0, 1), ft, 50
+            vf.write(rec)
+    _, sites, nalt, gq, _ = _read_cohort_vcf(path)
+    assert [s["svtype"] for s in sites] == ["DEL", "INV"]          # insertions: not shown yet
+    assert nalt.tolist() == [[1, -1], [1, 1]] and gq.tolist() == [[50, 0], [50, 50]]
+    ploidy = cohort_ploidy(path)
+    assert (ploidy["man"].x, ploidy["man"].y, ploidy["woman"].y) == (1, 1, 0)
+    assert [site_copies(ploidy, "man", m) for m in ("auto", "x", "y", "par")] == [2, 1, 1, 2]
+    assert site_copies(ploidy, "woman", "y") == 0 and site_copies({}, "man", "x") == 2
+
+
+def test_subthreshold_copy_number_against_the_copies():
+    """A sub-threshold call's copy number is read against the carrier's copies: on a
+    man's chrX outside the PARs a deletion is CN 0 and a duplication CN >= 2."""
+    from svengers.report.subthreshold import clear_cn, sub_gt
+
+    assert [clear_cn("DEL", cn) for cn in (0, 1, 2)] == [True, True, False]
+    assert [clear_cn("DUP", cn) for cn in (2, 3)] == [False, True]
+    assert [clear_cn("DEL", cn, 1) for cn in (0, 1)] == [True, False]
+    assert [clear_cn("DUP", cn, 1) for cn in (1, 2)] == [False, True]
+    assert not clear_cn("DEL", 0, 0) and not clear_cn("INV", 0)
+    assert (sub_gt("DEL", 0), sub_gt("DEL", 1), sub_gt("DUP", 3)) == ("1/1", "0/1", "0/1")
+    assert (sub_gt("DEL", 0, 1), sub_gt("DUP", 2, 1)) == ("1", "1")

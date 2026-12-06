@@ -30,7 +30,7 @@ th,td{border-bottom:1px solid #dde2de;padding:3px 8px;text-align:right;white-spa
 th{position:sticky;top:44px;background:#eef1ee;font-size:11px;text-transform:uppercase;cursor:pointer;user-select:none}
 th.sorted::after{content:" \\25b4"} th.sorted.desc::after{content:" \\25be"}
 td:first-child,th:first-child{text-align:left}
-tr.del td.t{color:#b3362b;font-weight:600} tr.dup td.t{color:#2a6f97;font-weight:600}
+tr.del td.t{color:#b3362b;font-weight:600} tr.dup td.t{color:#2a6f97;font-weight:600} tr.inv td.t{color:#7c3aed;font-weight:600}
 tr.nopass{opacity:.55} .g{text-align:left;max-width:26ch;overflow:hidden;text-overflow:ellipsis}
 .c{text-align:left;font-family:monospace;font-size:11px} .muted{color:#5c6763}
 td.val{text-align:left;white-space:nowrap} td.val label{margin-right:.4em}

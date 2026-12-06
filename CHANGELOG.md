@@ -340,6 +340,42 @@ now uploads `dist/svengers-*` only.
   genotype tables of 120 genomes are identical. Golden outputs: the son's chrX deletion is
   `1` in his call, filtered and CRAM-path VCFs; the cohort outputs are unchanged. Tests:
   `tests/test_sexes.py`, `tests/test_nonref_gt.py`, `tests/test_likelihood.py`.
+- **Inversions on the family pages and in the export; genotypes as the VCFs write them**
+  (W3a, review C7 and its GQ/FT item).
+  - Inversion sites reach `report --family-events`: the events page and the family export
+    (`svtype` `INV`), one row per site (a collapsed span would move the breakpoints), with
+    the children's inheritance labels, no copy-number support, and an impact from the
+    coding genes a breakpoint cuts, scored as an intragenic duplication (2I: 0.45 for an
+    HI 3 or dominant NDD gene). The cohort page counts them and lists the rare ones; its
+    de novo tables, carrier-load guard, per-sample table and large-CNV alert stay on
+    deletions and duplications, as calibrated (dataset_paper: 2,404 confirmed de novo
+    inversions in 75 children, 1,446 in one).
+  - Haploid genotypes as written (`0`, `1`, `.`) on the pages, in the export and on
+    sub-threshold rows, from the cohort header's ploidy. The CN support and the
+    sub-threshold copy-number test read against the carrier's copies: a man's chrX
+    deletion is CN 0, a duplication CN ≥ 2 (before, CN 1, his normal level, counted as a
+    loss).
+  - A `FORMAT/FT=WeakSupport` genotype reads as missing on the pages and in the export, as
+    `ped-annotate`'s trios read it.
+  - `ped-annotate`'s carriers in other families still count every non-reference genotype.
+    Counting only the confident ones (GQ ≥ 20, no `WeakSupport`), as the review proposed,
+    confirmed 11 more PASS deletions and duplications on dataset_paper, every one at a
+    site many unrelated samples carry weakly (a 47 kb duplication with 119 `WeakSupport`
+    carriers outside the family), and 1,657 more inversions; the reason is now in the code
+    and a test.
+  - Export rows in karyotype order (chr2 before chr10); `docs/EXPORT.md` gives the
+    `denovo_weak` and `denovo_genotype_only` codes, the inversion rows and the haploid
+    genotypes (`schema_version` stays 1: codes added).
+  - 25 families of dataset_paper (130 genomes, 24 with a page) reported by the previous
+    version and by this one on the same cohort VCF: the family sections of the cohort page
+    identical; 23,865 inversion rows added to the exports; about 25,000 genotypes of men on
+    chrX and chrY outside the PARs written haploid; 3,655 of their deletion rows lose a
+    "strong" support that rested on CN 1 and 49 duplications gain it; `WeakSupport` read as
+    missing blanks 493 genotypes and removes 426 deletion and 1,200 duplication rows the
+    family carried only weakly; per-sample genotyped and carrier counts −0.06 % and −0.18 %
+    (median), no carrier-load flag changed. Golden: the father's and son's genotypes at the
+    family's chrX deletion are `0` and `1` in the export. Tests: `tests/test_qc.py`,
+    `tests/test_export.py`, `tests/test_denovo_own_call.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

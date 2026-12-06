@@ -73,12 +73,16 @@ def collapse_events(events: list[dict], genes_fn=None, impact_fn=None,
     deletion comes back as several intervals with CN=0 islands or filtered
     segments between them — FAM-01's 8.9 Mb 22q13 deletion arrived as
     four pieces split by gaps of 3, 15 and 55 kb.
+
+    Inversions stay one row per site: what an inversion does is at its
+    breakpoints, and a merged span has breakpoints none of its sites has.
     """
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for e in events:
-        groups[(e["contig"], e["svtype"], tuple(sorted(e["carriers"])))].append(e)
+        key = (e["contig"], e["svtype"], tuple(sorted(e["carriers"])))
+        groups[key + ((id(e),) if e["svtype"] == "INV" else ())].append(e)
     out: list[dict] = []
-    for (_contig, _svtype, _carriers), evs in groups.items():
+    for evs in groups.values():
         evs.sort(key=lambda e: (e["pos"], e["end"]))
         cur: dict | None = None
         for e in evs:

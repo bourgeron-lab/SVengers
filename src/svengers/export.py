@@ -54,13 +54,25 @@ QC_COLUMNS = [
 ]
 
 IMPACT_LEVELS = {"élevé": "high", "modéré": "moderate", "faible": "low", "aucun gène codant": "none",
-                 "bénin": "benign"}
+                 "aucun gène coupé": "none", "bénin": "benign"}
 _IMPACT_RE = re.compile(
     r"^\s*([+-]\d+(?:\.\d+)?) — (" + "|".join(IMPACT_LEVELS) + r")(?: · (.*))?$"
 )
 _OWN = {"PASS": "pass", "filtré": "filtered", "": "none", "LowSQ": "lowsq"}
 _SUPPORT = {"fort": "strong", "faible": "weak"}
-_GT = {"./.", "0/0", "0/1", "1/1"}
+# genotypes as the VCFs write them: haploid with one copy (a man's chrX outside the PARs,
+# his chrY) from v3.0
+_GT = {"./.", "0/0", "0/1", "1/1", ".", "0", "1"}
+
+
+def contig_rank(contig: str) -> tuple:
+    """Sort key of a contig in karyotype order: chr1..chr22, chrX, chrY, chrM, then
+    the others by name (a plain string sort put chr10 before chr2)."""
+    c = contig.removeprefix("chr")
+    if c.isdigit():
+        return (0, int(c), "")
+    rank = {"X": 23, "Y": 24, "M": 25, "MT": 25}.get(c)
+    return (0, rank, "") if rank is not None else (1, 0, contig)
 
 
 def impact_fields(label: str) -> tuple[str, str, str]:
@@ -126,7 +138,7 @@ def _inheritance(labels: list[tuple]) -> tuple[str, str]:
 
 
 def site_key(site: dict) -> str:
-    """``chr:start-end:del|dup`` of a cohort site, 1-based inclusive: the
+    """``chr:start-end:del|dup|inv`` of a cohort site, 1-based inclusive: the
     site's own bounds, not the row's (a row is refined on the carriers' calls
     and depth, and its bounds move with the report's rules). The same key as
     genetics-viz's validations; ``svengers site-map`` follows it across
@@ -212,7 +224,7 @@ def write_family_export(fam_dir: Path, fid: str, members: list[str], events: lis
                         meta: dict | None = None, site_by_id: dict | None = None) -> None:
     columns = ROW_COLUMNS + [f"{p}_{m}" for m in members for p in MEMBER_PREFIXES]
     rows = family_rows(members, events, gene_lists_fn, site_by_id)
-    rows.sort(key=lambda r: (r["contig"], r["start"], r["end"]))
+    rows.sort(key=lambda r: (contig_rank(r["contig"]), r["start"], r["end"]))
     _write_tsv(fam_dir / f"{fid}.svengers.tsv", columns, rows)
     _write_tsv(fam_dir / f"{fid}.svengers.qc.tsv", QC_COLUMNS, qc_rows or [])
     info = {

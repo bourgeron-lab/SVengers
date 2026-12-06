@@ -41,7 +41,7 @@ def _spectra_figures(sites: list[dict]):
 
     passing = [s for s in sites if s["filter"] == "PASS"]
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.6))
-    for svtype, color in (("DEL", "#c1121f"), ("DUP", "#2a6f97")):
+    for svtype, color in (("DEL", "#c1121f"), ("DUP", "#2a6f97"), ("INV", "#7c3aed")):
         sizes = [s["size"] for s in passing if s["svtype"] == svtype]
         if sizes:
             axes[0].hist(np.log10(sizes), bins=40, alpha=0.65, label=svtype, color=color)
