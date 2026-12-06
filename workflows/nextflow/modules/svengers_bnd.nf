@@ -13,6 +13,7 @@ process SVENGERS_BND {
     path "samples/*/*.{bnd.tsv,bnd.vcf.gz,bnd.vcf.gz.tbi,terminal.tsv}", emit: files
 
     script:
+    def ped_arg = params.pedigree ? "--pedigree '${params.pedigree}'" : ""
     """
     # a run directory of links: samples/<S>/<S>.{evidence.zarr,filtered.vcf.gz,mosaic.tsv}
     for st in store/*.evidence.zarr; do
@@ -23,6 +24,6 @@ process SVENGERS_BND {
             if [ -e \$f ]; then ln -s \$(readlink -f \$f) samples/\$s/\$(basename \$f); fi
         done
     done
-    ${params.svengers_bin} bnd --run-dir . --fasta ${params.fasta} --jobs ${task.cpus}
+    ${params.svengers_bin} bnd --run-dir . --fasta ${params.fasta} --jobs ${task.cpus} ${ped_arg}
     """
 }

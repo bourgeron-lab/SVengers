@@ -2,11 +2,15 @@
 
 Anti-AF-inflation design (the SURVIVOR lesson): no unbounded transitive
 chaining. A call joins a cluster only if it is compatible with the cluster's
-running CENTROID (median start/end of members), so cluster diameter stays
-bounded and distinct nearby events are not fused. DEL and DUP cluster
+running CENTROID (median start/end of its members), so cluster diameter
+stays bounded and distinct nearby events are not fused. A site is written at
+the median of its precise members (of all of them when none is precise). DEL and DUP cluster
 independently; precise (split-read-resolved) and imprecise calls use
 different tolerances. Inversions cluster on their own, and insertions (a point
 and a length) by position: within INS_TOL bp of the cluster's median.
+
+Calls are swept in (start, end, sample) order, so the sites do not depend on
+the order of the input VCFs.
 
 Output: a sites-only VCF (no genotypes) consumed by `svengers genotype`.
 """
@@ -57,6 +61,14 @@ class MemberCall:
 
 @dataclass(slots=True)
 class SiteCluster:
+    """A cohort site being built. Calls join on its centroid, the median start
+    and end of all its members; the site is written at `site_span`, the median
+    of its precise members (of all of them when none is precise): an imprecise
+    call's breakpoints are off by up to an insert size (pairs) or a depth bin,
+    and the median over all members moved inversion sites past the 30 bp
+    within which `inv.measure` verifies a carrier's clips. Clustering on the
+    precise members' median as well changed the members of ~15,000 dataset_paper
+    sites (more trio violations at those) for no more gain."""
     svtype: str
     members: list[MemberCall] = field(default_factory=list)
     # cached centroid: recomputing the median on EVERY start/end access made
@@ -82,6 +94,14 @@ class SiteCluster:
         if self._centroid is None:
             self._centroid = (_median(self._starts), _median(self._ends))
         return self._centroid
+
+    def site_span(self) -> tuple[int, int]:
+        """The written site: median start and end of the precise members, the
+        centroid when none is precise."""
+        precise = [m for m in self.members if m.precise]
+        if not precise or len(precise) == len(self.members):
+            return self._compute()
+        return _median(sorted(m.start for m in precise)), _median(sorted(m.end for m in precise))
 
     @property
     def start(self) -> int:
@@ -123,7 +143,7 @@ def _compatible(call: MemberCall, cluster: SiteCluster) -> bool:
 
 
 def cluster_calls(
-    calls: list[tuple[MemberCall, str]],  # (call, svtype), sorted by start
+    calls: list[tuple[MemberCall, str]],  # (call, svtype), sorted by (start, end, sample)
 ) -> list[SiteCluster]:
     """Greedy sweep clustering with centroid-compatibility (per contig).
 
@@ -256,12 +276,14 @@ def _contig_sites(work: tuple) -> list[tuple[int, int, str, list[tuple], list[st
         calls = by_key.get((contig, svtype), [])
         if not calls:
             continue
-        calls.sort(key=lambda m: m.start)
+        # start alone left ties in input-file order, and the greedy sweep
+        # then built other clusters from another manifest order
+        calls.sort(key=lambda m: (m.start, m.end, m.sample))
         for cl in cluster_calls([(m, svtype) for m in calls]):
-            merged.append((cl.start, cl))
-    merged.sort(key=lambda t: t[0])
+            merged.append((cl.site_span(), cl))
+    merged.sort(key=lambda t: t[0][0])
     sites = []
-    for _pos, cl in merged:
+    for (start, end), cl in merged:
         rescued = not any(m.passing for m in cl.members)
         # best SQ per carrier: rescue criterion, and SQMAX/SQMEAN
         # carried to the cohort VCF (the per-sample SQ is otherwise
@@ -276,8 +298,7 @@ def _contig_sites(work: tuple) -> list[tuple[int, int, str, list[tuple], list[st
             continue
         # member calls from VCFs written before vcfout clamped END
         # overhang the contig end by up to one depth bin
-        start = cl.start
-        end = clamp_end(start, cl.end, length)
+        end = clamp_end(start, end, length)
         info = [
             ("NMEMBERS", len(cl.members)),
             ("NSAMPLES", len({m.sample for m in cl.members})),
@@ -333,8 +354,8 @@ def run_merge(
     as accumulating evidence for recurrent sub-threshold sites.
 
     ``jobs`` > 1 reads the VCFs and clusters the contigs in parallel (4 h on
-    one core for 2670 samples); input order is kept at both steps, so the
-    output is identical to the serial run.
+    one core for 2670 samples); the output is identical to the serial run,
+    and to a run on the same VCFs in any order.
     """
     global _BY_KEY
     by_key: dict[tuple[str, str], list[MemberCall]] = {}

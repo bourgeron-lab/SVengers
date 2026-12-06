@@ -96,6 +96,71 @@ def test_sweep_matches_the_exhaustive_scan():
     assert max(len(c) for c in got) > 5
 
 
+def test_site_written_at_the_precise_members():
+    """An inversion site with imprecise members (pair clusters, breakpoints
+    within an insert size) and one precise member: calls join on the median
+    of all members, the site is written on the precise breakpoints, within
+    the 30 bp inv.measure verifies clips at (the median of all three was
+    340 bp off). With no precise member, the median of all."""
+    imp = [_mc("A", 10_400, 50_600, precise=False), _mc("B", 10_350, 50_500, precise=False)]
+    cl = SiteCluster(svtype="INV", members=list(imp))
+    assert (cl.start, cl.end) == cl.site_span() == (10_375, 50_550)
+    cl.add(_mc("C", 10_010, 50_020))
+    assert (cl.start, cl.end) == (10_350, 50_500)         # the clustering centroid
+    assert cl.site_span() == (10_010, 50_020)
+    calls = sorted([(m, "INV") for m in (*imp, _mc("C", 10_010, 50_020))], key=lambda t: t[0].start)
+    (site,) = cluster_calls(calls)
+    assert site.site_span() == (10_010, 50_020) and len(site.members) == 3
+
+
+def test_merge_writes_sites_at_their_precise_members(tmp_path):
+    """run_merge: the record sits on the precise member, and the VCF stays
+    sorted when a site's written start passes the next site's."""
+    import pysam
+
+    from svengers.cohort.merge import run_merge
+    from svengers.reference import Contig
+
+    paths = []
+    for s, recs in (("sa", [("chr22", 10_400, 20_600, "DEL", [], 9.0, False, True)]),
+                    ("sb", [("chr22", 10_350, 20_500, "DEL", [], 9.0, False, True),
+                            ("chr22", 10_200, 40_000, "DUP", [], 9.0)]),
+                    ("sc", [("chr22", 10_010, 20_020, "DEL", [], 9.0)])):
+        paths.append(tmp_path / f"{s}.vcf.gz")
+        _write_filtered_vcf(paths[-1], s, recs)
+    out = tmp_path / "sites.vcf.gz"
+    assert run_merge(paths, [Contig("chr22", 50_818_468, "autosome")], out) == 2
+    recs = [(r.info["SVTYPE"], span(r)) for r in pysam.VariantFile(str(out))]
+    assert recs == [("DEL", (10_010, 20_020)), ("DUP", (10_200, 40_000))]
+
+
+def test_merge_does_not_depend_on_the_input_order(tmp_path):
+    """Three precise deletions with one start: the first swept seeds the site
+    and the third no longer fits the centroid of the first two. Sorted on
+    start alone they were swept in input-file order, so another manifest
+    order gave other sites; (start, end, sample) gives the same sites."""
+    import gzip
+
+    import pysam
+
+    from svengers.cohort.merge import members_path, run_merge
+    from svengers.reference import Contig
+
+    paths = {}
+    for s, end in (("sa", 20_000), ("sb", 21_600), ("sc", 20_800)):
+        paths[s] = tmp_path / f"{s}.vcf.gz"
+        _write_filtered_vcf(paths[s], s, [("chr22", 10_000, end, "DEL", [], 20.0)])
+    contigs = [Contig("chr22", 50_818_468, "autosome")]
+    got = []
+    for order in (("sa", "sc", "sb"), ("sb", "sc", "sa"), ("sc", "sa", "sb")):
+        out = tmp_path / f"{''.join(order)}.vcf.gz"
+        assert run_merge([paths[s] for s in order], contigs, out) == 2
+        sites = [(span(r), r.info["NSAMPLES"]) for r in pysam.VariantFile(str(out))]
+        got.append((sites, gzip.open(members_path(out), "rt").read()))
+    assert got[0] == got[1] == got[2]
+    assert got[0][0] == [((10_000, 20_400), 2), ((10_000, 21_600), 1)]
+
+
 def test_hwe_extremes():
     # perfect equilibrium-ish: common variant
     assert hwe_exact(50, 25, 25) > 0.01
@@ -141,7 +206,7 @@ def test_hwe_matches_brute_force():
 
 
 def _write_filtered_vcf(path, sample, records, contigs=(("chr22", 50_818_468),)):
-    """records: (contig, start, end, svtype, filters, sq[, forced]); forced: INFO/NONREF_GT"""
+    """records: (contig, start, end, svtype, filters, sq[, forced[, imprecise]]); forced: INFO/NONREF_GT"""
     import pysam
 
     header = pysam.VariantHeader()
@@ -154,6 +219,7 @@ def _write_filtered_vcf(path, sample, records, contigs=(("chr22", 50_818_468),))
     header.info.add("SVLEN", "1", "Integer", "Signed length")
     header.info.add("END", "1", "Integer", "End")
     header.info.add("NONREF_GT", "0", "Flag", "GT forced non-reference")
+    header.info.add("IMPRECISE", "0", "Flag", "Imprecise breakpoints")
     header.filters.add("LowSQ", None, None, "below SQ threshold")
     header.filters.add("MaxN", None, None, "N overlap")
     header.formats.add("GT", "1", "String", "Genotype")
@@ -165,6 +231,8 @@ def _write_filtered_vcf(path, sample, records, contigs=(("chr22", 50_818_468),))
             rec = sv_record(out, contig, start, end, svtype)
             if forced and forced[0]:
                 rec.info["NONREF_GT"] = True
+            if len(forced) > 1 and forced[1]:
+                rec.info["IMPRECISE"] = True
             for f in filters:
                 rec.filter.add(f)
             rec.samples[sample]["GT"] = (0, 1)

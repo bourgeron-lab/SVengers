@@ -13,8 +13,8 @@ segment is then gained). This pass reads both from the evidence store alone:
    fold-back (one side: one junction of an inverted duplication);
 2. over the genomes of a run, a 10 kb locus joined to many distinct loci
    (BND_PROMISCUOUS_PARTNERS) is a repeat, and two loci joined in many
-   genomes (BND_RECURRENT_*) an artefact or a common variant, not a
-   breakpoint (a common inversion when same-strand with BND_COMMON_PE pairs); a junction whose end is within SUBTEL_BP of a contig end lands
+   families (BND_RECURRENT_*; each genome its own family without a pedigree)
+   an artefact or a common variant, not a breakpoint (a common inversion when same-strand with BND_COMMON_PE pairs); a junction whose end is within SUBTEL_BP of a contig end lands
    in subtelomeric repeats, which is what a healed telomere's reads also hit;
 3. each loss reaching a contig end (a PASS deletion or a mosaic segment)
    takes its mechanism from its breakpoint: a junction to another contig
@@ -59,9 +59,11 @@ LOCUS_BP = 10_000          # locus size for the run-wide counts
 # a translocation's ends with 1-3. Counting genomes per locus does not work:
 # PMS has ~12,700 raw junctions per genome, a median locus has some in 7.
 BND_PROMISCUOUS_PARTNERS = 10
-# the same two loci joined in this many genomes (or this share of the run) is
-# a reference artefact or a common variant; a translocation is private or
-# shared by a family (a balanced carrier and the unbalanced child)
+# the same two loci joined in this many families (or this share of the run's
+# families) is a reference artefact or a common variant; a translocation is
+# private or shared by a family (a balanced carrier and the unbalanced child,
+# and with them any sequenced relative: counted in genomes, a translocation in
+# five members of one family read as recurrent and lost its loss's mechanism)
 BND_RECURRENT_MIN = 5
 BND_RECURRENT_FRAC = 0.01
 # a recurrent same-strand junction with this many pairs is a common inversion:
@@ -233,20 +235,28 @@ def _inversions(store, contig, pe, orient, insert, cfg, clips) -> dict[tuple, Bn
     return out
 
 
-def flag_junctions(by_sample: dict[str, list[Bnd]], lengths: dict[str, int]) -> None:
-    """Set each junction's flag from the run's genomes (see the module doc)."""
+def flag_junctions(by_sample: dict[str, list[Bnd]], lengths: dict[str, int],
+                   family: dict[str, str] | None = None) -> None:
+    """Set each junction's flag from the run's genomes (see the module doc).
+    `family`: {sample: family id} from the pedigree; recurrence counts
+    families, a sample outside it being a family of its own."""
     def loci(b):
         return (b.contig_a, b.pos_a // LOCUS_BP), (b.contig_b, b.pos_b // LOCUS_BP)
 
+    family = family or {}
+
+    def unit(s):
+        return ("family", family[s]) if s in family else ("sample", s)
+
     partners: dict[tuple[str, int], set] = defaultdict(set)
-    pairs: dict[tuple, set[str]] = defaultdict(set)
+    pairs: dict[tuple, set] = defaultdict(set)
     for s, bnds in by_sample.items():
         for b in bnds:
             a, z = loci(b)
             partners[a].add(z)
             partners[z].add(a)
-            pairs[(a, z)].add(s)
-    limit = max(BND_RECURRENT_MIN, BND_RECURRENT_FRAC * len(by_sample))
+            pairs[(a, z)].add(unit(s))
+    limit = max(BND_RECURRENT_MIN, BND_RECURRENT_FRAC * len({unit(s) for s in by_sample}))
 
     def subtel(c, p):
         n = lengths.get(c)
@@ -478,17 +488,22 @@ def _pass_calls(vcf: Path) -> tuple[list[tuple], list[tuple], list[tuple]]:
     deletions and duplications, and its deletions of any filter."""
     import pysam
 
+    from .vcfout import span, spec_coords
+
     losses, gains, pieces = [], [], []
     if not vcf.exists():
         return losses, gains, pieces
     with pysam.VariantFile(str(vcf)) as v:
+        spec = spec_coords(v.header)
         for r in v:
             t = r.info.get("SVTYPE")
+            # the internal span: POS is the padding base, the event starts after it
+            iv = (r.chrom, *span(r, spec))
             if t == "DEL":
-                pieces.append((r.chrom, r.start, r.stop))
+                pieces.append(iv)
             if list(r.filter.keys()) != ["PASS"]:
                 continue
-            (losses if t == "DEL" else gains if t == "DUP" else []).append((r.chrom, r.start, r.stop))
+            (losses if t == "DEL" else gains if t == "DUP" else []).append(iv)
     return losses, gains, pieces
 
 
@@ -538,14 +553,21 @@ def _annotate_one(args):
     return s, len(bnds), rows
 
 
-def run_bnd(run_dir: str | Path, fasta: str | Path, jobs: int = 1) -> tuple[int, int, list]:
+def run_bnd(run_dir: str | Path, fasta: str | Path, jobs: int = 1,
+            pedigree: str | Path | None = None) -> tuple[int, int, list]:
     """Every samples/<S>/ of a run: <S>.bnd.tsv (junctions, flagged over the
     run), <S>.bnd.vcf.gz (those with split reads at both ends, as breakend
-    pairs) and <S>.terminal.tsv (terminal losses and their mechanism)."""
+    pairs) and <S>.terminal.tsv (terminal losses and their mechanism).
+    `pedigree`: recurrence counts its families (each genome otherwise)."""
     from multiprocessing import get_context
 
     from .reference import read_fai
 
+    family = None
+    if pedigree:
+        from .ped import parse_ped
+
+        family = {s: ind.family_id for s, ind in parse_ped(pedigree).individuals.items()}
     contigs = read_fai(fasta)
     names = [c.name for c in contigs]
     lengths = {c.name: c.length for c in contigs}
@@ -554,7 +576,7 @@ def run_bnd(run_dir: str | Path, fasta: str | Path, jobs: int = 1) -> tuple[int,
     with get_context("fork").Pool(max(jobs, 1)) as pool:
         found = pool.map(_scan_one, [(d, names) for d in dirs], chunksize=4)
         by_sample = {d.name: b for d, b in zip(dirs, found, strict=True)}
-        flag_junctions(by_sample, lengths)
+        flag_junctions(by_sample, lengths, family)
         res = pool.map(_annotate_one, [(d, by_sample[d.name], lengths, contigs, fasta)
                                        for d in dirs], chunksize=4)
     terminal = [r for _, _, rows in res for r in rows]

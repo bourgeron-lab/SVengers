@@ -376,6 +376,56 @@ now uploads `dist/svengers-*` only.
     (median), no carrier-load flag changed. Golden: the father's and son's genotypes at the
     family's chrX deletion are `0` and `1` in the export. Tests: `tests/test_qc.py`,
     `tests/test_export.py`, `tests/test_denovo_own_call.py`.
+- **Cohort sites independent of the input order and written at their precise members;
+  `pon artifacts` on cohort-filter's rules; breakend recurrence by family** (W3a, review
+  2026-12-01).
+  - `merge` swept each contig's calls by start, ties in the order of the input VCFs, and
+    its greedy centroid clustering built other sites from another manifest order:
+    reversing dataset_paper's 2,670 VCFs changed the members of 20,337 sites (DEL 9,382,
+    DUP 10,283, INV 672). Calls are now swept by (start, end, sample), and the forward,
+    reversed and shuffled manifests give byte-identical sites. Against the sites of the
+    manifest order, the members of DEL 7,851, DUP 9,450 and INV 565 sites change: one
+    order's clusters for another's.
+  - A site is written at the median start and end of its precise members (of all of them
+    when none is precise); calls still join on the centroid of all members. The median of
+    all members took in the breakpoints of imprecise calls, off by up to an insert size,
+    and moved inversion sites past the 30 bp within which `inv.measure` checks a carrier's
+    clips, so carriers fell to 0/0. Only the sites with both kinds of member move: DEL
+    9,953 (median shift 29 bp, start and end summed), DUP 8,392 (37 bp), INV 1,389 (177 bp,
+    p90 640 bp). At those sites strict de novo inversions drop 246 → 97, and at the 824
+    that stay PASS the violating trio rows drop 3,134 → 2,942 (the rate stays at 0.49:
+    there are fewer child carriers); PASS violation rate DUP 0.404 → 0.385, DEL 0.141 →
+    0.144. Clustering on the precise members' median as well changed the members of about
+    15,500 more sites, with more violations at them (PASS DEL 0.103 → 0.111, DUP 0.383 →
+    0.389, INV 0.216 → 0.249), and was dropped.
+  - `pon artifacts` flagged loci on the absolute `INFO/GTR_DISC` ≥ 0.5, which
+    cohort-filter abandoned: it also fires where re-genotyping finds more carriers than the
+    callers nominated, the genotyper being more sensitive (the causal SHANK3 deletion of
+    PMS: 6 nominators, 64 carriers). It now applies cohort-filter's `CohortArtifact` rules,
+    with their strict comparisons: founder AF above `--min-af` with HWE_P below
+    `--max-hwe-p`, or ≥ 3 nominating samples of which re-genotyping keeps fewer than half
+    as carriers (`NSAMPLES`, `NCARRIER`; a VCF without them is refused). A locus is
+    labelled `HWE` only when that rule flags it (before, whenever HWE_P was below the cut).
+    dataset_paper's cohort VCF: 328,120 → 254,987 loci, those flagged on GTR_DISC DEL
+    54,614 → 225, DUP 13,449 → 220, INV 5,332 → 0.
+  - `bnd` counted a junction recurrent in ≥ 5 genomes (or 1 % of them), so a
+    translocation in five sequenced relatives read as recurrent, and a terminal loss at it
+    lost its mechanism. With `--pedigree` (the Nextflow workflow passes its own) recurrence
+    counts families, a genome outside the pedigree being a family of its own; without it
+    every genome is one, as before. dataset_paper (1,207 families): the cut goes from 27
+    genomes to 13 families; 80,467 junctions in ≥ 13 families but fewer than 27 genomes
+    become recurrent (TRA 40,905, FOLD 27,260, INV 12,302), 5,900 in ≥ 27 genomes of ≤ 12
+    families stop being so (TRA 5,676), 1,038 fold-back and inversion junctions become
+    `common`; kept junctions 1,302,940 → 1,228,373.
+  - Terminal losses read the padding base as their start (`bnd._pass_calls` took POS);
+    they read the internal span, as the other VCF readers: 21 of dataset_paper's 27 start
+    1 bp later, mechanisms unchanged.
+  - Cohort gate on dataset_paper (merge, 2,670 genomes re-genotyped, cohort-filter,
+    ped-annotate) OK: PASS sites DEL 47,109 → 47,087, DUP 14,104 → 14,111, INV 53,836 →
+    53,871; de novo DEL 5,546 → 5,592, DUP 668 → 686; confirmed de novo DEL 138 and DUP 36
+    unchanged, INV 2,357 → 2,208; MVR median 0.0236 and transmission median 0.815
+    unchanged. Sites with the same members and coordinates keep their genotypes and trio
+    rows. Tests: `tests/test_cohort.py`, `tests/test_pon.py`, `tests/test_bnd.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

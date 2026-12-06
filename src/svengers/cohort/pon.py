@@ -573,23 +573,35 @@ def artifacts_bed(
     min_gtr_disc: float = 0.5,
     min_nominators: int = 3,
 ) -> int:
-    """Recurrent-artifact BED from a cohort VCF (svengers cohort-filter output)."""
+    """Recurrent-artifact BED from a cohort VCF (svengers cohort-filter output).
+
+    A locus is an artifact on cohort-filter's `CohortArtifact` rules: founder
+    AF above ``min_af`` with HWE_P below ``max_hwe_p`` (HWE), or at least
+    ``min_nominators`` nominating samples of which re-genotyping keeps fewer
+    than ``1 - min_gtr_disc`` as carriers (GTR_DISC). Only that direction
+    counts: re-genotyping finding more carriers than the callers nominated is
+    the genotyper being more sensitive (the causal SHANK3 deletion of PMS: 6
+    nominators, 64 carriers), and INFO/GTR_DISC, absolute, flagged it.
+    """
     import pysam
 
     n = 0
     with pysam.VariantFile(str(cohort_vcf)) as vcf, open(out_bed, "w") as out:
+        if "NCARRIER" not in vcf.header.info or "NSAMPLES" not in vcf.header.info:
+            raise ValueError(f"{cohort_vcf}: no INFO/NCARRIER or NSAMPLES; "
+                             "expected a `svengers cohort-filter` VCF")
         spec = spec_coords(vcf.header)
         for rec in vcf:
             af = rec.info.get("AF", (0.0,))
             af = af[0] if isinstance(af, tuple) else af
             hwe = float(rec.info.get("HWE_P", 1.0))
-            disc = float(rec.info.get("GTR_DISC", 0.0))
             nominators = int(rec.info.get("NSAMPLES", 0))
-            is_artifact = (af >= min_af and hwe <= max_hwe_p) or (
-                nominators >= min_nominators and disc >= min_gtr_disc
-            )
-            if is_artifact:
-                reason = "HWE" if hwe <= max_hwe_p else "GTR_DISC"
+            carriers = int(rec.info.get("NCARRIER", 0))
+            disc_down = (nominators - carriers) / nominators if nominators else 0.0
+            by_hwe = af > min_af and hwe < max_hwe_p
+            by_disc = nominators >= min_nominators and disc_down > min_gtr_disc
+            if by_hwe or by_disc:
+                reason = "HWE" if by_hwe else "GTR_DISC"
                 start, end = span(rec, spec)
                 out.write(
                     f"{rec.contig}\t{start}\t{end}\t"
