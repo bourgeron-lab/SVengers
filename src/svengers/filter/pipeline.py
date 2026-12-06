@@ -13,6 +13,7 @@ import pysam
 
 from ..config import Config
 from ..extract.store import EvidenceStore
+from ..sexes import is_ref_gt, region_copies, written_gt
 from ..vcfout import span, spec_coords
 from .annotate import ContextAnnotator
 from .features import FeatureExtractor
@@ -148,6 +149,9 @@ def run_filter(
 
     artifacts = IntervalSet.from_bed(artifact_bed) if artifact_bed else None
     store = EvidenceStore(store_path)
+    # the sample's copies per contig (its karyotype): records where it has one copy
+    # are written with a haploid GT, whatever the call VCF wrote (0/0, 1/1 before 3.0)
+    ploidy = dict(store.meta.get("ploidy") or {})
     bridged = None
     if config.segment.bridge_max_gap_bins > 0:
         # calls made before call-time bridging (v1.12.0) still carry one event
@@ -291,8 +295,13 @@ def run_filter(
                 nonlocal extra_next
                 while extra_next < len(extra) and (upto is None or extra[extra_next][:2] < upto):
                     _, _, kind, k, v = extra[extra_next]
-                    out.write(invmod.new_record(out, v, sample, f"svengers_INV_{k}") if kind == 0
-                              else insmod.new_record(out, v, sample, f"svengers_INS_{k}"))
+                    if kind == 0:
+                        rec_x = invmod.new_record(out, v, sample, f"svengers_INV_{k}",
+                                                  copies=region_copies(ploidy, v.contig, v.start, v.end))
+                    else:
+                        rec_x = insmod.new_record(out, v, sample, f"svengers_INS_{k}",
+                                                  copies=region_copies(ploidy, v.contig, v.pos, v.pos + 1))
+                    out.write(rec_x)
                     extra_next += 1
 
             for i, rec in enumerate(vcf):
@@ -312,6 +321,11 @@ def run_filter(
                 rm = refminor_frac(rec.contig, *spans[i])
                 if rm > 0:
                     new_rec.info["REFMINOR"] = round(rm, 3)
+                gt = new_rec.samples[sample].get("GT")
+                if gt is not None and len(gt) == 2:
+                    one = written_gt(gt, region_copies(ploidy, rec.contig, *spans[i]))
+                    if one != tuple(gt):
+                        new_rec.samples[sample]["GT"] = one
 
                 if sq_all is not None:
                     sq = float(sq_all[i])
@@ -331,7 +345,7 @@ def run_filter(
                 if not all_tags:
                     counts["pass"] += 1
                     fmt = new_rec.samples[sample]
-                    if cf.pass_nonref_gt and tuple(fmt.get("GT") or ()) == (0, 0):
+                    if cf.pass_nonref_gt and is_ref_gt(fmt.get("GT")):
                         if regenotyper is None:
                             from ..cohort.genotyper import StoreGenotyper
 

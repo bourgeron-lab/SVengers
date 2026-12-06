@@ -53,7 +53,7 @@ def test_genotyper_reports_the_best_nonref_genotype():
     assert many.gt == (1, 1) and many.gt_alt == (1, 1)
     male_x = _call(sr=2)
     g.genotype(male_x, _flat(ploidy=1))
-    assert male_x.gt_alt == (1, 1)                 # haploid: the only non-reference genotype
+    assert male_x.gt == (0,) and male_x.gt_alt == (1,)   # haploid: the only non-reference genotype
 
 
 def _store(path, sample="S1"):
@@ -134,3 +134,36 @@ def test_reference_quality_ignores_the_prior():
     large = _call(sr=0, size=20_000)
     g.genotype(large, _flat())
     assert large.gt == (0, 0) and large.rq >= 50
+
+
+def test_filter_writes_one_copy_genotypes_haploid(tmp_path):
+    """A man's chrX outside the PARs: the record's GT is haploid whatever the call VCF
+    wrote (1/1 before 3.0), and a PASS reference call takes the haploid non-reference
+    genotype; in the PAR (two copies) the genotype stays diploid."""
+    from svengers.filter.pipeline import run_filter
+
+    n = 3500                                              # PAR1 ends at 2,781,479
+    w = EvidenceStoreWriter(tmp_path / "M.evidence.zarr", sample="M", reference_id="x",
+                            bin_size=1000)
+    w.set_meta(mean_depth=30.0, coverage=30.0, ploidy={"chrX": 1, "chrY": 1})
+    depth = np.where(np.arange(n) < 2782, 30.0, 15.0).astype(np.float32)
+    w.write_depth("chrX", depth, depth, np.zeros(n, bool))
+    store = EvidenceStore(tmp_path / "M.evidence.zarr")
+    hdr = make_header([Contig("chrX", n * 1000, "X")], "M")
+    vcf, out = tmp_path / "M.svengers.vcf.gz", tmp_path / "M.filtered.vcf.gz"
+    with pysam.VariantFile(str(vcf), "wz", header=hdr) as vf:
+        for i, (start, gt, sr) in enumerate([(500_100, (0, 1), 8), (3_000_100, (1, 1), 8),
+                                             (3_200_100, (0, 0), 3)]):
+            rec = sv_record(vf, "chrX", start, start + 200, "DEL", f"svengers_DEL_{i}")
+            rec.info["SVTYPE"], rec.info["SOURCE"] = "DEL", "JUNCTION"
+            s = rec.samples["M"]
+            s["GT"], s["GQ"], s["PE"], s["SR"], s["CG"], s["CN"] = gt, 12, 0, sr, 0, 1
+            vf.write(rec)
+    counts = run_filter(vcf, store.path, out, Config())
+    par, old, ref = list(pysam.VariantFile(str(out)))
+    assert tuple(par.samples[0]["GT"]) == (0, 1)
+    assert tuple(old.samples[0]["GT"]) == (1,)
+    assert tuple(ref.samples[0]["GT"]) == (1,) and ref.info.get("NONREF_GT") is True
+    assert counts["nonref_gt"] == 1
+    line = next(x for x in gzip.open(out, "rt") if "\tsvengers_DEL_1\t" in x)
+    assert line.rstrip("\n").split("\t")[9].split(":")[0] == "1"     # written "1", not "1/1"

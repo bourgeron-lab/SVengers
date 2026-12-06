@@ -36,6 +36,7 @@ import numpy as np
 from .breakpoints.cluster import cluster_pe, cluster_sr
 from .config import BreakpointConfig
 from .extract.store import PE_INV, SR_LEFT_CLIP, SR_RIGHT_CLIP
+from .sexes import written_gt
 
 logger = logging.getLogger(__name__)
 
@@ -531,7 +532,7 @@ def add_header(header) -> None:
             header.add_line(line)
 
 
-def new_record(vf, v: Inversion, sample: str, ident: str):
+def new_record(vf, v: Inversion, sample: str, ident: str, copies: int = 2):
     """A pysam record of one inversion (POS = the base before A, padding; END = B: inverted bases A+1..B)."""
     rec = vf.new_record(contig=v.contig, start=max(v.start - 1, 0), stop=v.end, alleles=("N", "<INV>"),
                         id=ident, filter=v.filters or ["PASS"])
@@ -549,7 +550,8 @@ def new_record(vf, v: Inversion, sample: str, ident: str):
     if v.ev:
         rec.info["INV_ALT_SR"] = v.ev["sr_j1"] + v.ev["sr_j2"]
         rec.info["INV_HOM_RATIO"] = round(v.ratio, 3)
-    rec.samples[sample]["GT"] = tuple(int(x) for x in v.gt.split("/"))
+    # one copy (a man's chrX outside the PARs, his chrY): haploid, as the DEL/DUP records
+    rec.samples[sample]["GT"] = written_gt(tuple(int(x) for x in v.gt.split("/")), copies)
     if v.ev:
         rec.samples[sample]["GQ"] = v.gq
     return rec

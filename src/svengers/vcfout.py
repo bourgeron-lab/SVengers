@@ -156,7 +156,7 @@ def clamp_end(start: int, end: int, length: int | None) -> int:
     return max(end, start + 1)
 
 
-def _fmt_gt(gt: tuple[int, int]) -> tuple:
+def _fmt_gt(gt: tuple[int, ...]) -> tuple:
     return (None, None) if gt == (-1, -1) else gt
 
 

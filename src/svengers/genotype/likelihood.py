@@ -194,10 +194,13 @@ class Genotyper:
         self.max_cn = max_cn
         self.site_background = site_background
 
-    def _genotypes(self, ploidy: int) -> list[tuple[tuple[int, int], int]]:
-        """(GT tuple, alt dosage) per genotype, with priors aligned."""
+    def _genotypes(self, ploidy: int) -> list[tuple[tuple[int, ...], int]]:
+        """(GT tuple, alt dosage) per genotype, with priors aligned. One copy: the
+        haploid genotypes 0 and 1 (written so in the sample's VCF; before 3.0 as
+        0/0 and 1/1, which read as two alleles; the genotype tables keep that pair,
+        sexes.table_gt)."""
         if ploidy == 1:
-            return [((0,) * 2, 0), ((1, 1), 1)]  # report haploid as 0/0 / 1/1
+            return [((0,), 0), ((1,), 1)]
         return [((0, 0), 0), ((0, 1), 1), ((1, 1), 2)]
 
     def _priors(self, ploidy: int) -> np.ndarray:

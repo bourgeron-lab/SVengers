@@ -466,8 +466,11 @@ reported size is 50 bp.
 (Gaussian, depth weight capped so megabase events do not saturate), junction-read counts
 (negative binomial, overdispersion 0.75) and BAF (beta mixture over the expected allelic
 ratios). It returns GT, GQ, the
-most likely integer CN and its posterior (CNQ). On a haploid contig the genotypes are 0
-or 1 copy of the variant allele. For events of at least one bin, the integer CN reads each
+most likely integer CN and its posterior (CNQ). Where the sample has one copy (a man's
+chrX outside the PARs, his chrY) the genotypes are 0 or 1 copy of the variant allele,
+written haploid in the sample's VCF (`0`, `1`; before 3.0 `0/0` and `1/1`, which read as two
+alleles), the inversions and insertions included; `filter` writes them so whatever the call
+VCF had, and the genotype tables keep the pair (`1/1`, `nalt` 2). For events of at least one bin, the integer CN reads each
 edge bin as a mix of the event and the flanks' copy number (median of 5 unmasked bins on
 each side) in proportion to the part of the bin the event covers: read on whole bins, a
 1.7 kb homozygous deletion inside a heterozygous one came out CN 1, and a heterozygous

@@ -24,7 +24,7 @@ from ..genotype.clipverify import ContigReference, count_verified
 from ..genotype.likelihood import ContigData, Genotyper
 from ..genotype.refcounts import Slider, annotate, store_tracks
 from ..segment.hmm import fit_sigma0
-from ..sexes import apply_par, par_copies, par_view
+from ..sexes import apply_par, is_ref_gt, par_copies, par_view, table_gt
 from ..variants import SOURCE_BOTH, SOURCE_DEPTH, CNVCall
 from ..vcfout import span, spec_coords
 
@@ -240,10 +240,11 @@ class StoreGenotyper:
     def nonref(
         self, contig: str, start: int, end: int, svtype: str, source: str,
         pe: int, sr: int, cig: int, precise: bool = False,
-    ) -> tuple[tuple[int, int], int] | None:
+    ) -> tuple[tuple[int, ...], int] | None:
         """(GT, GQ) of the most likely non-reference genotype of a call with
-        this junction support, or None where the sample has no copy (chrY in
-        a female) or the store lacks the contig."""
+        this junction support (haploid where the sample has one copy), or None
+        where the sample has no copy (chrY in a female) or the store lacks the
+        contig."""
         data = self._contig_data(contig)
         if data is None or data.ploidy == 0:
             return None
@@ -277,9 +278,9 @@ class StoreGenotyper:
         srv = self._verified_clips(contig, start, end, svtype, sr, has_junc)
         self._ref_annotate(call)
         self.genotyper.genotype(call, data)
-        if own and call.gt == (0, 0) and call.gt_alt != (-1, -1):
+        if own and is_ref_gt(call.gt) and call.gt_alt != (-1, -1):
             call.gt, call.gq = call.gt_alt, call.gq_alt
-        gt = "./." if call.gt == (-1, -1) else f"{call.gt[0]}/{call.gt[1]}"
+        gt = table_gt(call.gt)
         return {
             "site_id": site_id, "contig": contig, "start": start, "end": end,
             "svtype": svtype, "sample": self.store.sample,

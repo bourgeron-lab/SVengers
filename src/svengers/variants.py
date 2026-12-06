@@ -45,12 +45,12 @@ class CNVCall:
     baf_dev: float = float("nan")  # mean |VAF - 0.5| of those sites
 
     # genotype
-    gt: tuple[int, int] = (-1, -1)   # (-1,-1) = ./.
+    gt: tuple[int, ...] = (-1, -1)   # (-1,-1) = ./.; one copy: (0,) or (1,)
     gq: int = 0
     # most likely non-reference genotype and its confidence among the
     # non-reference genotypes: the GT a call kept by the filter (or by its own
     # cohort site) reports when the prior alone made it 0/0
-    gt_alt: tuple[int, int] = (-1, -1)
+    gt_alt: tuple[int, ...] = (-1, -1)
     gq_alt: int = 0
     rq: int = -1   # reference quality from the likelihood alone (flat prior); -1 unknown
     # log-likelihood of each genotype (flat prior, max 0): (0/0, 0/1, 1/1), or

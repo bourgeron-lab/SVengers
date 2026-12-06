@@ -167,7 +167,7 @@ def test_haploid_del():
     call = _call(20_000, 40_000, "DEL", pe=10, sr=8)
     gtr = Genotyper(GenotypeConfig())
     gtr.genotype(call, _data(ratio, ploidy=1))
-    assert call.gt == (1, 1)
+    assert call.gt == (1,)               # haploid (1/1 before 3.0)
     assert call.cn == 0
 
 
@@ -219,4 +219,4 @@ def test_par_genotypes_at_two_copies_in_a_man():
     assert (call.gt, call.cn) == ((0, 1), 1)
     outside = _call(60_000, 70_000, "DEL", pe=0, sr=0, source="DEPTH")
     Genotyper(GenotypeConfig()).genotype(outside, data)
-    assert outside.gt == (0, 0)
+    assert outside.gt == (0,)                                   # one copy: haploid
