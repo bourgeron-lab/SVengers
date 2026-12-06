@@ -154,6 +154,74 @@ now uploads `dist/svengers-*` only.
 - CI on `dev/**` branches, uv-locked tests on Python 3.11 and 3.13; golden-output test on a
   simulated trio (`tests/test_golden.py`); `svengers.report` split into modules (pure move);
   one-command benchmark (`workflows/benchmark/`).
+- **Junction support per size class** (M3, plan item 4.1a): a carrier's expected junction
+  reads (discordant pairs, split reads and CIGAR gaps) per unit of haploid coverage were
+  0.12 × dosage, 5-15× too low; they are now fitted on HG002 per size class (< 150 bp,
+  150-300 bp, 300 bp-1 kb, 1-5 kb, ≥ 5 kb) and genotype, with a negative-binomial overdispersion per class:
+  `[genotype] junction_size_edges`, `junction_rate_het`, `junction_rate_hom`,
+  `junction_overdispersion`. 6-17 % of HG002's true carriers have no junction read; the
+  CRAM and the fast path agree within 0.01. Tests: `tests/test_junction_rates.py`.
+- **Reference channel for 0/1 vs 1/1** (M3, plan item 4.2a, store schema 0.8): `call`
+  counts the reads (`ref/span`) and concordant pairs (`ref/gap`) spanning both breakpoints
+  of each call, refined to the genome's own clip pileup (`svengers.genotype.refcounts`),
+  and writes them as `FORMAT/RR` and `FORMAT/RP`. A beta-binomial on alt / (alt + reference),
+  fitted on HG002 per size class (`[genotype] ref_size_edges`, `ref_rho_*`, `ref_kappa_*`,
+  `ref_eps2_*`; pairs from 1 kb only, `ref_pair_min_bp`), decides het against hom only;
+  carrier status stays with the alt-count model (a beta-binomial alone called 95 % of
+  carriers 0/0). Only where the event cannot slide along a tandem repeat by more than
+  20 bp (`ref_max_slide`): 39 % of HG002's deletions under 300 bp slide further, and an
+  alt read there matches the reference. `[genotype] ref_channel = false` turns it off;
+  stores before 0.8 have no reference counts and genotype as before. HG002, genotypes
+  forced at the true deletions: accuracy 0.487 → 0.501 (het → hom errors 450 → 27);
+  called-and-matched deletions on the fast path 0.649 → 0.654 (1-5 kb 0.736 → 0.782).
+  Calls and F1 unchanged on Platinum and HG002. Tests: `tests/test_ref_genotype.py`.
+- **Per-site Hardy-Weinberg genotype priors** (M3, plan item 4.3a, C.2): the genotype
+  tables keep each sample's genotype likelihoods (`pl0`-`pl2`, phred, flat prior), and
+  `cohort-filter` runs an EM over them per site and re-weighs GT and GQ at Hardy-Weinberg
+  priors at the site's frequency (`INFO/EM_AF`), in runs of at least 50 genomes
+  (`--hwe-priors/--no-hwe-priors`). The likelihoods' 0/0 junction term is a background
+  fitted on HG002 at dataset_paper PASS deletion sites (`junction_rate_ref`,
+  `junction_overdispersion_ref`; a non-carrier collects 0.06-0.10 junction reads per unit
+  of coverage there, against the 0.01 of `mismap_rate`, which made the EM frequency run
+  away); GT, GQ and RQ keep the mismap term. Tables written before keep their genotypes.
+  dataset_paper (2,670 genomes, re-genotyped): Mendelian violation rate 3.61 % → 2.62 % of
+  carrier genotypes, transmission 0.760 → 0.810, genotype-only de novo 16,479 → 10,838,
+  PASS sites 392,106 → 385,345. Tests: `tests/test_hwe.py`,
+  `tests/test_junction_background.py`.
+- **UnverifiedJunction** (M3, small deletions): `genotype` checks, at DEL sites below
+  1 kb (`[genotype] clip_verify_max_size`, needs `[reference] fasta`), whether the 25 bases
+  of each counted clip nearest the junction align across the deletion (± 15 bp, ≤ 2
+  mismatches), and stores the verified clips in the table column `srv` (65535: not
+  measured, as in older tables); `genotype` 4.8 → 7.0 min per genome, genotypes unchanged.
+  `cohort-filter` pools them over the carriers (`INFO/JUNC_VCLIPS`, `JUNC_VERIFIED`,
+  `JUNC_VCARRIERS`) and flags `UnverifiedJunction` where ≥ 10 clips over ≥ 3 carriers are
+  verified in ≤ 5 % of cases (`--verify-max-frac`, 0 disables; `--verify-max-size`,
+  `--verify-min-clips`). Exempt: sites with no clip verified, a breakpoint spread over
+  50 bp (`--verify-max-spread`), fewer than half precise calls (`--verify-min-precise`)
+  or rescued: their clips place at a size of their own, and HG002 carries them as often as
+  real sites. On 100 dataset_paper genomes, at matched frequency, the verified fraction
+  separates sites HG002 carries from the others with AUC 0.90 at 50-150 bp and 0.79 at
+  150-300 bp. dataset_paper: PASS sites 385,345 → 198,482; HG002 carries the removed
+  sites at 3 % of their cohort carrier frequency (real sites ~60-70 %, the breakpoint
+  matching loss). Tests: `tests/test_clipverify.py`.
+- **Family runs at a reference cohort's frequency** (M3, plan item 4.3b): in runs of fewer
+  than 50 genomes, which cannot estimate a frequency, `cohort-filter --known-sites` takes
+  the genotype priors from the matching reference site, at (AC + ½) / (AN + 1)
+  (`INFO/PRIOR_AF`); unmatched sites keep the per-sample genotypes, `--no-hwe-priors`
+  turns it off. HG002 alone against dataset_paper (HG002 not in it), deletions in the GIAB
+  regions at reference-PASS sites: carrier precision 0.37 → 0.60, zygosity 0.945 → 0.975.
+  30 trios alone against the other 2,580 genomes: Mendelian errors per deletion site
+  0.082 → 0.063, genotypes equal to the full-cohort run's 0.74 → 0.96. Tests:
+  `tests/test_hwe.py`.
+- **Junction density per genome** (`clip_rate`): `call` records the soft clips stored per
+  Mb of autosome per 1× coverage as the store attribute `clip_rate` (stores before it:
+  measured from the array lengths, `qc.store_clip_rate`); the report's sample table and KPIs
+  and the export's QC table show it, with the QC flag `junction_dense` from 1,000 (no
+  export schema change). dataset_paper: median 138, p99 570; the five genomes `call` ran out
+  of memory on at 24 GB were the top five (3,145-4,011), and `call`'s memory follows the
+  rate (Spearman 0.87), not coverage. The Nextflow `SVENGERS_CALL` retry asks 48 GB instead
+  of 72 GB (those genomes peak at 31-32 GB). Calls unchanged. Tests: `tests/test_qc.py`,
+  `tests/test_export.py`.
 - **ForcedOnly cohort sites** (M3, plan item 4.3c): `merge` writes `FORCED_FRAC`, the
   share of a site's members whose genotype `filter` forced to non-reference (`INFO/NONREF_GT`:
   0/0 by the genotype prior alone), and `cohort-filter` flags `ForcedOnly` where all of
