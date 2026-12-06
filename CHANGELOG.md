@@ -318,7 +318,28 @@ now uploads `dist/svengers-*` only.
   genotypes change for 0.10 % of chrX rows outside the PARs, 0.18 % in the PARs and 0.22 %
   on chrY (mostly 0 → carrier, junction evidence no longer outweighed by a too narrow
   depth noise), GQ mostly −1. The golden son's CRAM-path calls lose eight chrX noise calls
-  (two PASS); the planted chrX deletion stays. Test: `tests/test_hmm.py`.
+  (two PASS); the planted chrX deletion stays. dataset_paper in full (2,670 genomes
+  re-genotyped with the next entry, whose tables are identical; cohort-filter, ped-annotate):
+  autosomes identical, 6 PAR sites leave PASS (`CohortArtifact`), PASS chrX carriers outside
+  the PARs 181,420 → 180,750; cohort gate OK, de novo 13,088 → 13,077, confirmed de novo
+  (2,531) and MVR median (0.0236) unchanged. Test: `tests/test_hmm.py`.
+- **Haploid genotypes in the sample VCFs** (W3a). Where a sample has one copy (a man's
+  chrX outside the PARs, his chrY) `call` wrote its genotypes `0/0` and `1/1`, two alleles
+  of one copy, unlike the cohort VCF since 3.0. The genotyper now gives the haploid
+  genotypes `0` and `1`; `filter` writes every one-copy record haploid, whatever the call
+  VCF had (so VCFs called before 3.0 come out haploid when filtered again), the inversions
+  and insertions included (a carrier at any allele fraction is `1`), and gives a PASS `0`
+  its haploid non-reference genotype. The readers (merge, `ped-annotate`'s own calls,
+  `bench pregate`, `regenotype`, Truvari) take any `1` as a carrier and were unchanged; the
+  genotype tables keep the pair (`1/1`, `nalt` 2) so that tables of every version read
+  alike (`sexes.table_gt`). Platinum and HG002: every record identical but its GT, which
+  changes only for the men on chrX outside the PARs and on chrY; metrics identical. 25
+  genomes of dataset_paper (20 men) filtered by the previous version and by this one: the
+  same records field for field but GT, haploid on one-copy records of every type (`0/0` →
+  `0`, `0/1` and `1/1` → `1`), and the same merge members and own calls in all 25; the
+  genotype tables of 120 genomes are identical. Golden outputs: the son's chrX deletion is
+  `1` in his call, filtered and CRAM-path VCFs; the cohort outputs are unchanged. Tests:
+  `tests/test_sexes.py`, `tests/test_nonref_gt.py`, `tests/test_likelihood.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

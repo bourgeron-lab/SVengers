@@ -40,6 +40,7 @@ import numpy as np
 
 from .extract.store import SR_LEFT_CLIP, SR_RIGHT_CLIP
 from .genotype.clipverify import encode
+from .sexes import written_gt
 
 logger = logging.getLogger(__name__)
 
@@ -462,7 +463,7 @@ def add_header(header) -> None:
             header.add_line(line)
 
 
-def new_record(vf, v: Insertion, sample: str, ident: str):
+def new_record(vf, v: Insertion, sample: str, ident: str, copies: int = 2):
     """A pysam record of one insertion: POS = the base before the inserted bases, END = POS."""
     start = max(v.pos - 1, 0)
     rec = vf.new_record(contig=v.contig, start=start, stop=start + 1, alleles=("N", "<INS>"),
@@ -480,7 +481,8 @@ def new_record(vf, v: Insertion, sample: str, ident: str):
     rec.info["INS_SPAN"] = round(v.span, 1)
     rec.info["INS_AF"] = round(v.af, 3)
     rec.info["INS_MAPQ"] = round(v.mapq, 1)
-    rec.samples[sample]["GT"] = tuple(int(x) for x in v.gt.split("/"))
+    # one copy (a man's chrX outside the PARs, his chrY): haploid, as the DEL/DUP records
+    rec.samples[sample]["GT"] = written_gt(tuple(int(x) for x in v.gt.split("/")), copies)
     rec.samples[sample]["GQ"] = v.gq
     return rec
 

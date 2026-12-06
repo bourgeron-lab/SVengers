@@ -90,3 +90,44 @@ def test_apply_par_scales_the_par_bins():
     assert np.allclose(ratio, 0.5)                         # the stored ratio is left alone
     same, none = sexes.apply_par(ratio, None, 100_000, 1)
     assert same is ratio and none is None
+
+
+def test_region_copies_and_written_genotypes():
+    man, woman, xxy = {"chrX": 1, "chrY": 1}, {"chrX": 2, "chrY": 0}, {"chrX": 2, "chrY": 1}
+    assert [sexes.region_copies(man, c, s, s + 100) for c, s in
+            (("chr7", 0), ("chrX", 500_000), ("chrX", 3_000_000), ("chrY", 3_000_000))] == [2, 2, 1, 1]
+    assert sexes.region_copies(woman, "chrX", 3_000_000, 3_000_100) == 2
+    assert sexes.region_copies(woman, "chrY", 3_000_000, 3_000_100) == 0
+    assert sexes.region_copies(xxy, "chrX", 500_000, 500_100) == 3
+    assert sexes.region_copies({}, "chrX", 3_000_000, 3_000_100) == 2      # no karyotype
+    assert sexes.region_copies({"X": 1, "Y": 1}, "X", 500_000, 500_100) == 2
+    # one copy: haploid, any non-reference allele a carrier; elsewhere as given
+    assert [sexes.written_gt(g, 1) for g in ((0, 0), (0, 1), (1, 1))] == [(0,), (1,), (1,)]
+    assert sexes.written_gt((0, 1), 2) == (0, 1) and sexes.written_gt((1,), 1) == (1,)
+    assert sexes.written_gt((None, None), 1) == (None, None)
+    assert sexes.written_gt((-1, -1), 1) == (-1, -1)
+    # the tables keep a haploid genotype as its pair (nalt 2)
+    assert [sexes.table_gt(g) for g in ((0,), (1,), (0, 1), (-1, -1), ())] == \
+        ["0/0", "1/1", "0/1", "./.", "./."]
+    assert sexes.is_ref_gt((0,)) and sexes.is_ref_gt((0, 0))
+    assert not any(sexes.is_ref_gt(g) for g in ((1,), (0, 1), (), None, (None, None)))
+
+
+def test_inversion_and_insertion_records_with_one_copy():
+    import pysam
+
+    from svengers import ins, inv
+
+    hdr = pysam.VariantHeader()
+    hdr.contigs.add("chrX", length=10_000_000)
+    inv.add_header(hdr)
+    ins.add_header(hdr)
+    hdr.add_sample("M")
+    vf = pysam.VariantFile("-", "w", header=hdr)
+    v = inv.Inversion(contig="chrX", start=3_000_000, end=3_010_000)
+    v.gt = "1/1"
+    assert inv.new_record(vf, v, "M", "i1", copies=1).samples["M"]["GT"] == (1,)
+    assert inv.new_record(vf, v, "M", "i2").samples["M"]["GT"] == (1, 1)
+    i = ins.Insertion(contig="chrX", pos=3_000_000)
+    i.gt = "0/1"
+    assert ins.new_record(vf, i, "M", "s1", copies=1).samples["M"]["GT"] == (1,)

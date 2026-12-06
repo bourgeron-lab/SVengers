@@ -116,6 +116,44 @@ def apply_par(ratio, view: ParView | None, bin_size: int, contig_ploidy: int):
     return out.astype(np.asarray(ratio).dtype, copy=False), base
 
 
+def region_copies(ploidy: dict, contig: str, start: int, end: int) -> int:
+    """A sample's copies over [start, end) from its ploidy map (the store's
+    ``ploidy``: contig -> copies): in chrX's PARs (any overlap) the chrX and chrY
+    copies together, elsewhere the contig's (2 when the map lacks it)."""
+    p = int(ploidy.get(contig, 2))
+    c = contig if contig.startswith("chr") else f"chr{contig}"
+    if c == "chrX" and p > 0 and site_mode(c, start, end) == "par":
+        x = int(ploidy.get("chrX", ploidy.get("X", -1)))
+        y = int(ploidy.get("chrY", ploidy.get("Y", -1)))
+        return par_copies(x, y) if x >= 0 else p
+    return p
+
+
+def written_gt(gt: tuple, copies: int) -> tuple:
+    """The GT of a sample's VCF record where it has ``copies``: with one copy a
+    diploid-modelled genotype is written haploid, ``(0,)`` or ``(1,)`` (any
+    non-reference allele: a carrier); elsewhere, or when missing, as given."""
+    if copies != 1 or len(gt) != 2 or any(a is None or a < 0 for a in gt):
+        return tuple(gt)
+    return (1,) if any(gt) else (0,)
+
+
+def table_gt(gt: tuple) -> str:
+    """A genotype as the genotype tables write it: diploid text, a haploid genotype
+    as its homozygous pair (``(1,)`` -> "1/1", nalt 2: one copy, all of it
+    non-reference), as tables have always counted a man's chrX; missing "./."."""
+    if not gt or any(a is None or a < 0 for a in gt):
+        return "./."
+    if len(gt) == 1:
+        return f"{gt[0]}/{gt[0]}"
+    return f"{gt[0]}/{gt[1]}"
+
+
+def is_ref_gt(gt) -> bool:
+    """True for a called reference genotype, haploid or diploid (0, 0/0)."""
+    return bool(gt) and all(a == 0 for a in gt)
+
+
 def parse_sex(value) -> int:
     """1 male, 2 female, 0 unknown, from a pedigree or manifest cell: 1/2, 1.0/2.0,
     M/F, male/female (any case); anything else is unknown."""
