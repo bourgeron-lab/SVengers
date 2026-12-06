@@ -156,12 +156,20 @@ def fit_sigma0(ratio: np.ndarray, mask: np.ndarray, ploidy: int = 2) -> float:
     sits at 0.5, and a 0.7-1.3 window kept only its noisy tail (~170 of 147k
     bins, sigma0 0.02 instead of 0.08), so every dip of a single bin became a
     hemizygous deletion.
+
+    The window keeps the bins within 0.3 of the baseline, or 30 % of it above
+    one: the copy states are 0.5 apart whatever the ploidy. 30 % of a one-copy
+    baseline (0.35-0.65) was narrower than the noise of 100 bp bins (sd ~0.17
+    at 0.5), and the MAD of what it kept gave a man's chrX half the sigma0 of a
+    woman's (0.09 against 0.15-0.21 on Platinum), so his chrX, and his PARs read
+    at two copies, broke into noise segments.
     """
     if ploidy <= 0:
         return 0.15
     base = ploidy / 2.0
+    half = 0.3 * max(base, 1.0)
     vals = ratio[~mask]
-    vals = vals[(vals > 0.7 * base) & (vals < 1.3 * base)]
+    vals = vals[(vals > base - half) & (vals < base + half)]
     if len(vals) < 100:
         return 0.15
     mad = float(np.median(np.abs(vals - np.median(vals))) * 1.4826)

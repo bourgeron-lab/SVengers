@@ -235,6 +235,22 @@ now uploads `dist/svengers-*` only.
   OK: de novo 13,168 → 13,088, confirmed 2,534 → 2,531, MVR median 0.0235 → 0.0236. Tests:
   `tests/test_sexes.py`, `tests/test_hmm.py`, `tests/test_likelihood.py`,
   `tests/test_regenotype.py`, `tests/test_cohort.py`.
+- **Depth noise of one-copy contigs** (W3a, correctness). `fit_sigma0` fits the noise on the
+  bins within 30 % of the contig's baseline: 0.35-0.65 on a man's chrX and chrY, narrower
+  than the noise of 100 bp bins (sd ~0.17 at 0.5), so the MAD of what it kept gave him half
+  a woman's sigma0 (Platinum: 0.09 against 0.15-0.21), and his chrX, chrY and PARs broke
+  into noise segments. The window now keeps the bins within 0.3 of the baseline (the copy
+  states are 0.5 apart whatever the ploidy), or within 30 % of it above two copies:
+  unchanged for women, the autosomes and trisomies. Platinum: the women's calls identical; the son's
+  non-PASS calls drop by about 3,000 on chrX and 600 on chrY, and in his PARs to the
+  women's level (DUP 250 → 41, DEL 272 → 136; the women 36-62 and 83-143); his PASS calls
+  +15 (chrX truth TP 125 → 129, FP 195 → 206); metrics unchanged. HG002: CRAM path chrX
+  and chrY non-PASS −550, v5q DEL FP +1; cohort fast path (1 kb, PoN) 3 calls. 100 men and
+  20 women of dataset_paper re-genotyped (1 kb, PoN): women and autosomes identical; men's
+  genotypes change for 0.10 % of chrX rows outside the PARs, 0.18 % in the PARs and 0.22 %
+  on chrY (mostly 0 → carrier, junction evidence no longer outweighed by a too narrow
+  depth noise), GQ mostly −1. The golden son's CRAM-path calls lose eight chrX noise calls
+  (two PASS); the planted chrX deletion stays. Test: `tests/test_hmm.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

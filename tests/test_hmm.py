@@ -95,6 +95,26 @@ def test_fit_sigma0_hemizygous_contig():
     assert not segments and set(np.unique(path)) == {1}
 
 
+def test_fit_sigma0_hemizygous_contig_with_100bp_noise():
+    """At the noise of 100 bp bins (sd 0.24 at CN2, 0.17 at 0.5) a window of 30 %
+    of a one-copy baseline (0.35-0.65) cut inside the noise and its MAD gave
+    ~0.14; the window of 0.3 around 0.5 keeps the sigma0 near the truth, and
+    not below the autosome's, whose 0.7-1.3 window is unchanged."""
+    rng = np.random.default_rng(5)
+    sd2 = 0.24
+    auto = rng.normal(1.0, sd2, 100_000)
+    chrx = rng.normal(0.5, sd2 * np.sqrt(0.5), 100_000)
+    mask = np.zeros(100_000, dtype=bool)
+    s_auto, s_x = hmm.fit_sigma0(auto, mask), hmm.fit_sigma0(chrx, mask, ploidy=1)
+    assert s_x == pytest.approx(sd2, rel=0.12)
+    assert s_x >= s_auto
+    # a trisomy keeps its window of 30 % of the baseline (1.05-1.95)
+    tri = rng.normal(1.5, sd2 * np.sqrt(1.5), 100_000)
+    vals = tri[(tri > 1.05) & (tri < 1.95)]
+    mad = np.median(np.abs(vals - np.median(vals))) * 1.4826
+    assert hmm.fit_sigma0(tri, mask, ploidy=3) == pytest.approx(mad / np.sqrt(1.5))
+
+
 # ------------------------------------------------------------- segment bridging
 
 
