@@ -110,6 +110,8 @@ class _GeneIndex:
         type of event: half the coding genome landed on the same level.
         """
         hits = [h for h in self._hits(contig, start, end) if h[2]]  # coding
+        if svtype == "INV":
+            return self._inversion_impact(hits, start, end)
         dup = svtype == "DUP"
         # ClinGen regions (section 2A/2B), scored like the best gene
         reg_pts, reg_rule, benign = region_points(self.clingen, contig, start, end, dup)
@@ -150,6 +152,35 @@ class _GeneIndex:
             parts.append(f"+{others} gène{'s' if others > 1 else ''} NDD")
         if n_coding > 1:
             parts.append(f"{n_coding} gènes codants")
+        return total, " · ".join(parts)
+
+    def _inversion_impact(self, hits, start: int, end: int) -> tuple[float, str]:
+        """(points, label) of an inversion: the coding genes one of its breakpoints
+        cuts, a gene with bases on both sides of it. A balanced inversion changes no
+        dosage, so the genes inside it, the ClinGen regions and the gene count of
+        section 3 score nothing; a cut gene is scored as an intragenic duplication
+        (2I): a possible loss of function, 0.45 for an HI 3 or dominant NDD gene,
+        0.15 for another scored gene."""
+        cut = [h for h in hits if h[4] > 0 and any(h[4] <= b < h[5] for b in (start, end))]
+        if not cut:
+            return -0.60, "-0.60 — aucun gène coupé"
+        scored = []
+        for name, ensg, *_rest in cut:
+            g = self.gt.get(ensg) or self.gt.get(name)
+            cg = self.clingen.gene(name) if self.clingen else None
+            pts, _rule, desc = _gene_points(g, True, False, True, True, cg)
+            scored.append((pts, name, desc))
+        scored.sort(key=lambda t: -t[0])
+        total, best_name, best_desc = scored[0]
+        band = ("élevé" if total >= 0.90 else "modéré" if total >= 0.45 else "faible")
+        parts = [f"{total:+.2f} — {band}"]
+        if total > 0:
+            parts.append(f"INV coupe {best_name} ({best_desc})")
+            others = sum(1 for p, *_ in scored[1:] if p >= 0.45)
+            if others:
+                parts.append(f"+{others} gène{'s' if others > 1 else ''} NDD")
+        else:
+            parts.append("coupe " + ", ".join(n for _, n, _ in scored))
         return total, " · ".join(parts)
 
 

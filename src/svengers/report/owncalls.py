@@ -11,7 +11,7 @@ import pysam
 from ..vcfout import span as vcf_span
 from ..vcfout import spec_coords
 from .collapse import _bridges
-from .labels import CNV_TYPES
+from .labels import REPORT_TYPES
 
 
 def own_call_index(run_dir: Path, members: list[str], details: dict | None = None) -> dict:
@@ -39,7 +39,7 @@ def own_call_index(run_dir: Path, members: list[str], details: dict | None = Non
                 spec = spec_coords(vf.header)
                 for rec in vf:
                     svtype = rec.info.get("SVTYPE")
-                    if svtype in CNV_TYPES:
+                    if svtype in REPORT_TYPES:
                         # per-sample VCFs written before vcfout clamped END
                         # run up to one depth bin past the contig end, and
                         # own_span hands these ends straight to the rows

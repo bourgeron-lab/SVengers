@@ -9,7 +9,7 @@ import pysam
 
 from ..vcfout import span as vcf_span
 from ..vcfout import spec_coords
-from .labels import CNV_TYPES
+from .labels import REPORT_TYPES
 
 
 def _read_cohort_region(task):
@@ -32,6 +32,7 @@ def _read_cohort_region(task):
         has_sqmax = "SQMAX" in vcf.header.info
         has_carrier_frac = "CARRIER_FRAC" in vcf.header.info
         has_ref_carrier_frac = "REF_CARRIER_FRAC" in vcf.header.info
+        has_ft = "FT" in vcf.header.formats
         # site-level evidence of the family export (#8), when declared
         extra = [k for k in ("PRECISE_FRAC", "SQMEAN", "NSAMPLES", "CN_DISC", "REF_AF")
                  if k in vcf.header.info]
@@ -39,7 +40,7 @@ def _read_cohort_region(task):
         spec = spec_coords(vcf.header)
         records = fetch_region(vcf, region) if region is not None else vcf
         for rec in records:
-            if rec.info.get("SVTYPE") not in CNV_TYPES:
+            if rec.info.get("SVTYPE") not in REPORT_TYPES:
                 continue
             # sites merged before merge clamped END run up to one depth bin
             # past the contig end, and family rows without an own span keep
@@ -55,6 +56,11 @@ def _read_cohort_region(task):
             for i, s in enumerate(samples):
                 fmt = rec.samples[s]
                 gt = fmt.get("GT")
+                if has_ft and fmt.get("FT") not in ("PASS", ".", "", None):
+                    # FORMAT/FT=WeakSupport: a non-reference genotype with no read of its
+                    # own (cohort-filter); ped-annotate reads it as missing, so do the
+                    # pages and the export, and it carries nothing
+                    gt = None
                 if gt is not None and None not in gt:
                     # a haploid call (a man on chrX or chrY outside the PARs) counts as
                     # homozygous, as the report and the export showed it before v3.0
@@ -87,6 +93,27 @@ def _read_cohort_region(task):
         np.vstack(cn_rows) if cn_rows else np.zeros((0, n), np.int8)
     ) if with_cn else None
     return samples, sites, nalt_m, gq_m, cn_m
+
+
+def cohort_ploidy(path: Path) -> dict:
+    """{sample: SamplePloidy} from the cohort VCF's ``##svengers_ploidy`` lines
+    (cohort-filter, from v3.0); empty for an older cohort, whose genotypes are
+    diploid everywhere."""
+    from ..sexes import read_header
+
+    with pysam.VariantFile(str(path)) as vcf:
+        return read_header(vcf.header)
+
+
+def copies_at(p, mode: str) -> int:
+    """Copies of a sample of SamplePloidy ``p`` at a site of ``mode``
+    (sexes.site_mode); 2 without a ploidy (a cohort VCF before v3.0)."""
+    return 2 if p is None or mode == "auto" else p.at(mode)
+
+
+def site_copies(ploidy: dict, sample: str, mode: str) -> int:
+    """copies_at for ``sample`` of a {sample: SamplePloidy} map."""
+    return copies_at(ploidy.get(sample), mode)
 
 
 def _read_cohort_vcf(path: Path, with_cn: bool = False, jobs: int = 1):

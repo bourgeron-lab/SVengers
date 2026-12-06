@@ -50,16 +50,26 @@ over half the cohort) are reference artefacts and are left out. Non-PASS
 sites are collapsed among themselves, never with PASS sites, and one that a
 sub-threshold, mosaic or chromosomal row already covers is not repeated.
 
+From v3.0 the rows include the inversion sites (`svtype` `INV`), each in a row
+of its own: what an inversion does is at its breakpoints, and a collapsed span
+would have breakpoints none of its sites has. dataset_paper: a median of 63
+confident PASS inversions per genome, against 757 deletions and 72
+duplications. Insertions are not exported yet.
+
+Rows are sorted by contig in karyotype order (chr1 to chr22, chrX, chrY, chrM,
+then the others by name), then by `start` and `end`. Before v3.0 the contigs
+were sorted as strings (chr1, chr10, chr2, ...).
+
 | column | type | values |
 |---|---|---|
 | `row_id` | string | first cohort site id (`svengers_site_N`, `vedette_site_N` before v2.0), or `sub_<S>_<chr>_<pos>`, `mosaic_…`, `chrom_…` |
 | `kind` | code | `site`, `subthreshold`, `mosaic`, `chromosomal` |
 | `site_ids` | list | cohort site ids behind a `site` row; empty otherwise |
-| `site_key` | string | from v1.9.0: `chr:start-end:del\|dup` of the cohort site `row_id`, its own bounds (1-based inclusive), not the row's; see Site keys |
+| `site_key` | string | from v1.9.0: `chr:start-end:del\|dup\|inv` of the cohort site `row_id`, its own bounds (1-based inclusive), not the row's; see Site keys |
 | `contig` | string | |
 | `start`, `end` | int | see Coordinates |
 | `vcf_pos` | int | `start - 1` |
-| `svtype` | code | `DEL`, `DUP` |
+| `svtype` | code | `DEL`, `DUP`, `INV` (from v3.0) |
 | `size` | int | `end - start + 1` |
 | `filter` | string | cohort FILTER (`PASS`, or `;`-joined names); `LowSQ` for sub-threshold rows |
 | `rescue` | string | `RECURRENT`, `SOUS-SEUIL NDD`, `SOUS-SEUIL GRANDE DUP` (from v1.6.0), `MOSAÏQUE`, `CHROMOSOMIQUE` or empty |
@@ -69,16 +79,16 @@ sub-threshold, mosaic or chromosomal row already covers is not repeated.
 | `ref_carrier_frac` | float | the same in the reference cohort (`--known-sites`) |
 | `af`, `nsamples`, `precise_frac`, `sqmean`, `hwe_p`, `cn_disc`, `ref_af` | float / int | from v1.9.0, the cohort site `row_id`'s INFO: allele frequency, distinct samples clustered at the merge, fraction of them with precise breakpoints, mean of their best SQ, founders' Hardy-Weinberg p, fraction of carriers whose copy number contradicts the type, frequency in the reference cohort; empty on other rows and when the cohort VCF lacks the field |
 | `lcr_ovl`, `segdup_ovl` | float | fraction of the row in LCR / segmental duplications |
-| `support` | code | `strong`: a carrier's re-genotyped copy number agrees with the type; `weak`: none does |
+| `support` | code | `strong`: a carrier's re-genotyped copy number agrees with the type, read against the carrier's copies at the row (a man's chrX deletion: CN 0, from v3.0); `weak`: none does; empty for an inversion |
 | `own_call` | code | `pass`: a member's own call (before merging) passed the filter; `filtered`: an own call exists but was filtered; `none`: carriage from cohort re-genotyping only; `lowsq` for sub-threshold rows; empty for mosaic/chromosomal rows |
 | `mosaic_cn` | float | fractional copy number of mosaic and chromosomal rows |
-| `impact_score` | float | gene-content score (ACMG/ClinGen CNV sections 1-3: ClinGen dosage regions and genes, GeneTrek for the genes ClinGen has not scored) |
-| `impact_level` | code | `high` (≥ 0.90), `moderate` (≥ 0.45), `low` (≥ 0), `none` (no coding gene), `benign` (−1.00: inside a ClinGen region curated "dosage sensitivity unlikely" for its type) |
+| `impact_score` | float | gene-content score (ACMG/ClinGen CNV sections 1-3: ClinGen dosage regions and genes, GeneTrek for the genes ClinGen has not scored). An inversion changes no dosage: only the coding genes one of its breakpoints cuts count, each scored as an intragenic duplication (2I: 0.45 for an HI 3 or dominant NDD gene, 0.15 for another scored gene) |
+| `impact_level` | code | `high` (≥ 0.90), `moderate` (≥ 0.45), `low` (≥ 0), `none` (no coding gene; for an inversion, no coding gene cut), `benign` (−1.00: inside a ClinGen region curated "dosage sensitivity unlikely" for its type) |
 | `impact_reason` | text | the rule and gene behind the score (French) |
 | `impact` | text | display label (French), the three fields above in one string |
 | `exonic_genes`, `exonic_gene_ids` | list | protein-coding genes with an exon in the row (symbols, Ensembl ids), position order, complete |
 | `genic_genes`, `genic_gene_ids` | list | protein-coding genes overlapped without an exon (intronic) |
-| `carriers` | list | members carrying the row (GT ≥ 0/1 and GQ ≥ `min_carrier_gq`) |
+| `carriers` | list | members carrying the row (a non-reference GT, `0/1`, `1/1` or `1`, and GQ ≥ `min_carrier_gq`; a genotype with `FORMAT/FT=WeakSupport` is read as missing, as `ped-annotate` reads it, from v3.0) |
 | `qc_alerts` | text | the page's alert column (French) |
 | `genes` | text | display list (coding genes, truncated after six names); kept from the pre-v1.4.0 export, prefer `exonic_genes` / `genic_genes` |
 | `inheritance` | text | `<child>:<code>; ...`, the `INH_<id>` columns in one field; kept from the pre-v1.4.0 export |
@@ -87,10 +97,10 @@ Then, for each member in the JSON's `members` order:
 
 | column | type | values |
 |---|---|---|
-| `GT_<id>` | code | `0/0`, `0/1`, `1/1`, `./.`; empty on mosaic/chromosomal rows and for members without a call on sub-threshold rows |
+| `GT_<id>` | code | `0/0`, `0/1`, `1/1`, `./.`; where the member has one copy (a man's chrX outside the pseudo-autosomal regions, his chrY), `0`, `1` or `.` from v3.0, as the VCFs write it (`1/1` before); `./.` for a genotype with `FORMAT/FT=WeakSupport`; empty on mosaic/chromosomal rows and for members without a call on sub-threshold rows |
 | `GQ_<id>` | int | genotype quality |
 | `CN_<id>` | int | re-genotyped copy number |
-| `INH_<id>` | code | children of a trio only: `denovo`, `denovo_lowconf` (a trio member's GQ under the de novo threshold), `paternal`, `maternal`, `biparental`, `none`, `karyotype_<K>` (a de novo call on the sex chromosome the child's karyotype `<K>` explains); over the sites of a collapsed row, the label most of them carry |
+| `INH_<id>` | code | children of a trio only: `denovo` (confirmed: the child's own call is PASS, no parental call, few carriers in other families), `denovo_weak` (GQ-confident, but the child's call is not PASS, a parent holds a call or the site is shared), `denovo_genotype_only` (GQ-confident, no call of the child at the site), `denovo_lowconf` (a trio member's GQ under the de novo threshold), `paternal`, `maternal`, `biparental`, `none`, `karyotype_<K>` (a de novo call on the sex chromosome the child's karyotype `<K>` explains); over the sites of a collapsed row, the label most of them carry. On inversion rows the trio rules, set on copy-number events, are not calibrated: dataset_paper has 2,404 confirmed de novo inversions in 75 children, 1,446 of them in one |
 | `DNQ_<id>` | int | de novo quality of `denovo` rows: min GQ of the trio |
 | `OWN_<id>` | code | from v1.9.0: the member's own call (its filtered VCF, before merging) behind the row, same type and reciprocal overlap ≥ 0.5, a PASS call first: `pass`, `filtered`, `none`; empty on mosaic/chromosomal rows |
 | `SQ_<id>` | float | that call's SQ |
@@ -107,7 +117,7 @@ CG, RD, CNQ, model version) are in the Parquet file.
 | `sample` | string | |
 | `wave_score` | float | coverage waviness (≥ 0.128: `wavy` flag) |
 | `clip_rate` | float | junction density: soft clips per Mb of autosome per 1× coverage (median ~140; ≥ 1,000: `junction_dense` flag); empty without an evidence store |
-| `pass_sites_carried` | int | PASS cohort sites the sample carries |
+| `pass_sites_carried` | int | PASS deletion and duplication sites the sample carries (inversions not counted) |
 | `carrier_excess` | float | the same divided by the cohort median |
 | `denovo_candidates` | int | PASS de novo candidates (children) |
 | `karyotype` | string | `XX`, `XY`, `XXY`, ... or `?` |

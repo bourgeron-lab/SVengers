@@ -159,3 +159,56 @@ def test_family_export_rows(tmp_path):
     dad = next(x for x in d if x["row_id"] == "s1" and x["sample"] == "dad")
     assert (dad["carrier"], dad["member_own_call"], dad["own_filter"], dad["sq"]) == (
         False, "none", None, None)
+
+
+def test_family_export_inversions_and_one_copy_genotypes(tmp_path):
+    """v3.0: inversion sites reach the page and the export, one row per site and no
+    copy-number support; a man's genotype on chrX outside the PARs is written haploid,
+    as in the VCFs, and his chrX deletion at CN 0 is 'strong'; rows follow the
+    karyotype order of the contigs."""
+    from svengers.export import contig_rank
+    from svengers.sexes import SamplePloidy
+
+    samples = ["son", "dad", "mum"]
+    ploidy = {"son": SamplePloidy(1, 1), "dad": SamplePloidy(1, 1), "mum": SamplePloidy(2, 0)}
+
+    def site(i, contig, start, size, svtype):
+        return {"id": f"s{i}", "contig": contig, "start": start, "end": start + size,
+                "svtype": svtype, "size": size, "filter": "PASS", "rescue": "", "idx": i,
+                "sqmax": None, "carrier_frac": 0.01, "ref_carrier_frac": None}
+    sites = [site(0, "chrX", 3_000_000, 5_000, "DEL"),
+             site(1, "chr10", 1_000_000, 4_000, "INV"),
+             site(2, "chr10", 1_002_000, 4_000, "INV"),
+             site(3, "chr2", 5_000_000, 3_000, "DEL"),
+             site(4, "chrX", 1_000_000, 4_000, "DEL")]        # in PAR1: two copies
+    nalt = np.array([[2, 0, 1], [1, 0, 0], [1, 0, 0], [1, 0, 1], [1, 0, 1]], dtype=np.int8)
+    gq = np.full((5, 3), 60, dtype=np.int16)
+    cn = np.array([[0, 1, 1], [2, 2, 2], [2, 2, 2], [1, 2, 1], [1, 2, 1]], dtype=np.int8)
+    inh = _FamilySpill(tmp_path / "inh")
+    inh.add("F1", "s0\tson\tmaternal\t")
+    inh.add("F1", "s1\tson\tdenovo\t40")
+
+    def impact(contig, start, end, svtype="DEL"):
+        return (-0.60, "-0.60 — aucun gène coupé") if svtype == "INV" else (0.0, "+0.00 — faible")
+
+    n = _write_all_family_events(tmp_path, {"F1": samples}, samples, sites, nalt, gq, cn,
+                                 lambda *a: "", impact, inh, export_meta={"cohort": "t"},
+                                 ploidy=ploidy)
+    assert n == 1
+    fam = tmp_path / "families" / "F1"
+    tsv = _rows(fam / "F1.svengers.tsv")
+    assert [r["row_id"] for r in tsv] == ["s3", "s1", "s2", "s4", "s0"]
+    assert sorted(["chr10", "chr2", "chrX", "chrY", "chr1", "chrM", "chrUn_x"], key=contig_rank) == [
+        "chr1", "chr2", "chr10", "chrX", "chrY", "chrM", "chrUn_x"]
+    rows = {r["row_id"]: r for r in tsv}
+    x = rows["s0"]
+    assert (x["GT_son"], x["GT_dad"], x["GT_mum"]) == ("1", "0", "0/1")
+    assert x["carriers"] == "son;mum" and x["support"] == "strong" and x["INH_son"] == "maternal"
+    par = rows["s4"]
+    assert (par["GT_son"], par["GT_dad"]) == ("0/1", "0/0")         # PAR: diploid
+    inv = rows["s1"]
+    assert (inv["svtype"], inv["support"], inv["site_key"]) == ("INV", "", "chr10:1000001-1004000:inv")
+    assert (inv["GT_son"], inv["INH_son"], inv["DNQ_son"]) == ("0/1", "denovo", "40")
+    assert (inv["impact_level"], rows["s2"]["n_sites"]) == ("none", "1")  # not collapsed
+    page = (fam / "events.html").read_text()
+    assert "3 DEL + 0 DUP + 2 INV" in page and "<option>INV</option>" in page

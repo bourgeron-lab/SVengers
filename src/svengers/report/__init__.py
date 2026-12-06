@@ -45,7 +45,7 @@ from ..qc import CLIP_RATE_WARN, WAVE_WARN
 from ..vcfout import span as vcf_span
 from ..vcfout import spec_coords
 from .assets import _CSS, _EVENTS_CSS, _EVENTS_JS
-from .cohortvcf import _read_cohort_region, _read_cohort_vcf
+from .cohortvcf import _read_cohort_region, _read_cohort_vcf, cohort_ploidy
 from .collapse import (
     GAP_ABS,
     GAP_FRAC,
@@ -94,7 +94,7 @@ from .events import (
 )
 from .figures import _fig_to_b64, _img, _spectra_figures, _sweep_figure, _table
 from .genes import _gene_points, _GeneIndex, _GeneTrek, _impact_points
-from .labels import _DENOVO_FR, _INHERIT_FR, _NALT_GT, CNV_TYPES, _inherit_fr
+from .labels import _DENOVO_FR, _INHERIT_FR, _NALT_GT, CNV_TYPES, REPORT_TYPES, _inherit_fr
 from .mosaic import (
     FOLD_CN_TOL,
     FOLD_MIN_INSIDE,
@@ -209,6 +209,8 @@ def generate_report(
         return gene_idx.gene_lists(contig, start, end) if gene_idx else ([], [])
 
     samples, sites, nalt_m, gq_m, cn_m = _read_cohort_vcf(vcf_path, with_cn=family_events, jobs=jobs)
+    # each sample's chrX and chrY copies (cohort-filter): haploid genotypes shown haploid
+    ploidy = cohort_ploidy(vcf_path)
     passing = [s for s in sites if s["filter"] == "PASS"]
     n_artifact = sum(1 for s in sites if "CohortArtifact" in s["filter"])
     # "rare" by carrier count (an AF cutoff is meaningless in small cohorts:
@@ -250,7 +252,8 @@ def generate_report(
             reader = csv.DictReader(fh, delimiter="\t")
             mendel_fields = list(reader.fieldnames or [])
             for r in reader:
-                if r.get("svtype", "DEL") not in CNV_TYPES:
+                svtype = r.get("svtype", "DEL")
+                if svtype not in REPORT_TYPES:
                     continue
                 if inh_spill is not None and r.get("inheritance"):
                     inh = r["inheritance"]
@@ -259,6 +262,11 @@ def generate_report(
                         inh = f'karyotype_{karyo[r["child"]]["karyotype"]}'
                     inh_spill.add(r["family_id"],
                                   f'{r["site_id"]}\t{r["child"]}\t{inh}\t{r.get("dnq") or ""}')
+                if svtype not in CNV_TYPES:
+                    # inversions: their inheritance on the family pages only. The
+                    # trio rules were set on copy-number events; dataset_paper gets
+                    # 2,404 "confirmed" de novo inversions in 75 children, 1,446 in one
+                    continue
                 if r["violation"] == "1":
                     viol_counts[r["family_id"]] += 1
                     if make_family_workspaces:
@@ -291,17 +299,20 @@ def generate_report(
             ", ".join(f"{c} ({n})" for c, n in sorted(dn_outliers.items())),
         )
 
-    # ---- per-sample stats (vectorized over the genotype matrices)
-    genotyped_per_sample = (nalt_m >= 0).sum(axis=0)
-    carrier_per_sample = (nalt_m > 0).sum(axis=0)
-    masked_gq = np.ma.masked_array(gq_m, mask=(nalt_m < 0))
+    # ---- per-sample stats (vectorized over the genotype matrices), on the
+    # copy-number sites they were calibrated on
+    cnv_rows = np.array([s["svtype"] in CNV_TYPES for s in sites], dtype=bool)
+    other_rows = np.flatnonzero(~cnv_rows)
+    genotyped_per_sample = (nalt_m >= 0).sum(axis=0) - (nalt_m[other_rows] >= 0).sum(axis=0)
+    carrier_per_sample = (nalt_m > 0).sum(axis=0) - (nalt_m[other_rows] > 0).sum(axis=0)
+    masked_gq = np.ma.masked_array(gq_m, mask=(nalt_m < 0) | ~cnv_rows[:, None])
     median_gq_per_sample = np.ma.median(masked_gq, axis=0).filled(0)
     # per-sample carrier-load guard: samples carrying far more PASS sites than
     # the cohort median are the ones whose children's de novo counts explode,
     # whatever the site-level filters do (see carrier_excess docstring). The
     # low-GQ fraction is kept as a reported column — informative about the
     # callset as a whole — but it does not discriminate between samples.
-    pass_mask = np.array([site["filter"] == "PASS" for site in sites], dtype=bool)
+    pass_mask = np.array([site["filter"] == "PASS" for site in sites], dtype=bool) & cnv_rows
     n_pass_carrier, low_gq_carrier_frac = pass_carrier_stats(nalt_m, gq_m, pass_mask)
     excess = carrier_excess(n_pass_carrier)
     sample_stats = {
@@ -567,7 +578,8 @@ workspace : <code>families/{html.escape(fid)}/</code>{_events_link(fid, len(memb
     # rescan of the cohort VCF (the 36 h trap on 1207-family cohorts)
     if family_events and pedigree is not None and inh_spill is not None:
         inh_spill.flush()
-        sub_cands = subthreshold_candidates(run_dir, samples, jobs=jobs) if subthreshold else None
+        sub_cands = (subthreshold_candidates(run_dir, samples, jobs=jobs, ploidy=ploidy)
+                     if subthreshold else None)
         if sub_cands is not None:
             logger.info("events: %d appels sous le seuil candidats (%d échantillons)",
                         len(sub_cands), len(sub_cands.samples))
@@ -604,6 +616,7 @@ workspace : <code>families/{html.escape(fid)}/</code>{_events_link(fid, len(memb
             denovo_families=dn_families, low_quality_prefixes=tuple(low_quality_prefixes),
             jobs=jobs, gene_lists_fn=_gene_lists, sample_info=sample_info,
             export_meta=export_meta, export_nonpass_max_cf=export_nonpass_max_cf,
+            ploidy=ploidy,
         )
         inh_spill.cleanup()
         logger.info("events: %d pages familles écrites", n_pages)
@@ -668,6 +681,7 @@ répertoire : <code>{html.escape(str(run_dir))}</code></p>
 <span class=kpi><b>{len(passing)}</b>PASS</span>
 <span class=kpi><b>{svc.get("DEL", 0)}</b>DEL</span>
 <span class=kpi><b>{svc.get("DUP", 0)}</b>DUP</span>
+<span class=kpi><b>{svc.get("INV", 0)}</b>INV</span>
 <span class=kpi><b>{n_artifact}</b>artefacts cohorte</span>
 <span class=kpi><b>{len(rare)}</b>sites rares (≤2 porteurs)</span>
 <span class=kpi><b>{n_wavy}</b>échantillons wavy (score ≥ {WAVE_WARN})</span>
@@ -711,12 +725,16 @@ contraint) ; gène contraint seul (s_het ≥ 0,1 ou LOEUF &lt; 0,35) +0,15 ;
 entier +1,00 ; duplication intragénique d'un gène NDD dominant ou HI 3 +0,45
 (perte de fonction possible), duplication complète d'un gène NDD dominant de
 TS non établie +0,15 ; ≥ 35 / ≥ 50 gènes codants +0,45 / +0,90. Aucun gène
-codant −0,60. Niveaux : élevé ≥ 0,90, modéré ≥ 0,45, bénin −1,00. Tri par
-impact puis taille.</p>
+codant −0,60. INV : sans changement de dosage, seuls comptent les gènes codants
+qu'un point de cassure coupe, notés comme une duplication intragénique (+0,45
+gène NDD dominant ou HI 3, +0,15 autre gène noté) ; aucun gène coupé −0,60.
+Niveaux : élevé ≥ 0,90, modéré ≥ 0,45, bénin −1,00. Tri par impact puis taille.</p>
 <h3>DEL ({sum(1 for s in rare if s["svtype"] == "DEL")})</h3>
 {_table(["site", "locus", "taille", "gènes", "impact", "AF", "porteurs"], _rare_rows("DEL"), limit=40)}
 <h3>DUP ({sum(1 for s in rare if s["svtype"] == "DUP")})</h3>
 {_table(["site", "locus", "taille", "gènes", "impact", "AF", "porteurs"], _rare_rows("DUP"), limit=40)}
+<h3>INV ({sum(1 for s in rare if s["svtype"] == "INV")})</h3>
+{_table(["site", "locus", "taille", "gènes", "impact", "AF", "porteurs"], _rare_rows("INV"), limit=40)}
 
 <h2>Mosaïques chromosomiques</h2>
 {mosaic_section}

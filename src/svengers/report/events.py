@@ -11,12 +11,14 @@ import numpy as np
 from ..export import qc_row, write_family_export
 from ..karyotype import aneuploid_sex_chromosomes
 from ..qc import CLIP_RATE_WARN, WAVE_WARN
+from ..sexes import site_mode
 from .assets import _EVENTS_CSS, _EVENTS_JS
+from .cohortvcf import site_copies
 from .collapse import _reannotate, collapse_events
 from .denovo import denovo_alerts
 from .depth import REFINE_MAX_WAVE, _DepthCache, refine_bounds
 from .genes import _impact_points
-from .labels import _NALT_GT, _inherit_fr
+from .labels import _inherit_fr, carries, gt_text
 from .mosaic import constitutional_events, fold_mosaic_fragments, mosaic_events, mosaic_flags
 from .owncalls import (
     _cohort_site_pass,
@@ -131,6 +133,7 @@ def _write_all_family_events(
     sample_info: dict[str, dict] | None = None,
     export_meta: dict | None = None,
     export_nonpass_max_cf: float = EXPORT_NONPASS_MAX_CF,
+    ploidy: dict | None = None,
 ) -> int:
     """families/<FID>/events.html for every family, in ONE sweep of the
     genotype matrices (no per-family rescan of the cohort VCF — that was the
@@ -139,6 +142,9 @@ def _write_all_family_events(
     With ``pass_only`` the page holds PASS sites only, and the family export
     also the non-PASS sites carried by at most ``export_nonpass_max_cf`` of
     the cohort (see EXPORT_NONPASS_MAX_CF).
+
+    ``ploidy`` ({sample: SamplePloidy}, cohort_ploidy) gives each member's copies
+    at a site: a genotype with one copy shows haploid (``1``), as in the VCFs.
 
     The pages are independent: with ``jobs`` > 1 forked workers write them
     (own calls, depth bounds and collapsing were ~40 % of the report on one
@@ -156,6 +162,7 @@ def _write_all_family_events(
         for _, i in fam_members[fid]:
             fam_of_col[i] = k
 
+    ploidy = ploidy or {}
     ev_spill = _FamilySpill(run_dir / "families" / ".events_tmp")
     depth = _DepthCache(run_dir)
     for site in sites:
@@ -185,10 +192,11 @@ def _write_all_family_events(
         # 1,9 % à 0,3 % pour les DUP quand le CN est cohérent — mais la relecture
         # IGV montre que l'exiger coûte de vrais événements, d'où une colonne et
         # non un filtre par défaut.
-        def _cn_ok(cn_val, site=site):
-            if cn_m is None or cn_val < 0:
+        def _cn_ok(cn_val, copies=2, site=site):
+            if cn_m is None or cn_val < 0 or copies <= 0:
                 return False
-            return cn_val <= 1 if site["svtype"] == "DEL" else cn_val >= 3
+            # against the carrier's own copies: a man's chrX deletion is CN 0
+            return cn_val < copies if site["svtype"] == "DEL" else cn_val > copies
         def _ovl(iv, site=site):
             return "" if iv is None else f"{iv.overlap_fraction(site['contig'], site['start'], site['end']):.2f}"
         base = "\t".join([
@@ -199,19 +207,23 @@ def _write_all_family_events(
             _num(site.get("ref_carrier_frac"), ".3f"),
             _ovl(lcr_iv), _ovl(segdup_iv),
         ])
+        mode = site_mode(site["contig"], site["start"], site["end"])
         for k in fam_ks:
             fid = fids[int(k)]
             strong = any(
                 nalt_m[idx, i] > 0 and gq_m[idx, i] >= min_carrier_gq
-                and _cn_ok(int(cn_m[idx, i]) if cn_m is not None else -1)
-                for _, i in fam_members[fid]
+                and _cn_ok(int(cn_m[idx, i]) if cn_m is not None else -1,
+                           site_copies(ploidy, m, mode))
+                for m, i in fam_members[fid]
             )
             cells = "\t".join(
-                f"{nalt_m[idx, i]}:{gq_m[idx, i]}:"
+                f"{gt_text(int(nalt_m[idx, i]), site_copies(ploidy, m, mode))}:{gq_m[idx, i]}:"
                 + ("" if cn_m is None or cn_m[idx, i] < 0 else str(int(cn_m[idx, i])))
-                for _, i in fam_members[fid]
+                for m, i in fam_members[fid]
             )
-            ev_spill.add(fid, base + "\t" + ("fort" if strong else "faible") + "\t" + cells)
+            # an inversion changes no copy number: no support to read from it
+            support = "" if site["svtype"] == "INV" else "fort" if strong else "faible"
+            ev_spill.add(fid, base + "\t" + support + "\t" + cells)
     ev_spill.flush()
 
     site_idx = _site_index(sites)
@@ -238,10 +250,9 @@ def _write_all_family_events(
             ) if len(inh) > 1 else (_inherit_fr(inh[0][1]) if inh else "")
             gts, carriers = [], []
             for m, cell in zip(members, r[16:], strict=False):
-                na, gq, cn = cell.split(":")
-                gt_s = _NALT_GT.get(int(na), "./.")
+                gt_s, gq, cn = cell.split(":")
                 gts.append((gt_s, gq, cn))
-                if gt_s not in ("0/0", "./.") and int(gq or 0) >= min_carrier_gq:
+                if carries(gt_s) and int(gq or 0) >= min_carrier_gq:
                     carriers.append(m)
             events.append({
                 "id": site_id,
@@ -290,7 +301,8 @@ def _write_all_family_events(
                         if (k := ((sample_info or {}).get(m) or {}).get("karyotype"))}
             sub_rows, sub_masked = subthreshold_events(members, subthreshold, events,
                                                        genes_fn, impact_fn, segdup_iv, lcr_iv,
-                                                       skip=skip, sex_aneuploid=sex_aneu)
+                                                       skip=skip, sex_aneuploid=sex_aneu,
+                                                       ploidy=ploidy)
             events += sub_rows
         if not events:
             return 0
@@ -421,6 +433,7 @@ def _write_events_page(
     contigs = sorted(by_chr, key=lambda c: (len(c), c))
     n_del = sum(1 for e in events if e["svtype"] == "DEL")
     n_dup = sum(1 for e in events if e["svtype"] == "DUP")
+    n_inv = sum(1 for e in events if e["svtype"] == "INV")
 
     chr_opts = '<option value="all">tous</option>' + "".join(
         f'<option value="{html.escape(c)}">{html.escape(c)} ({by_chr[c]})</option>'
@@ -482,11 +495,11 @@ def _write_events_page(
         # windows-1252 by Chrome ("filtrÃ©", "â€”" everywhere)
         f'<!doctype html><meta charset="utf-8"><title>{html.escape(title)} — événements</title>'
         f"<style>{_EVENTS_CSS}</style><h1>{html.escape(title)} — "
-        f"{n_del} DEL + {n_dup} DUP</h1>"
+        f"{n_del} DEL + {n_dup} DUP + {n_inv} INV</h1>"
         f'<div class="bar">'
         f'<label>chromosome <select id="chr">{chr_opts}</select></label>'
         f'<label>type <select id="type"><option value="all">tous</option>'
-        f'<option>DEL</option><option>DUP</option></select></label>'
+        f'<option>DEL</option><option>DUP</option><option>INV</option></select></label>'
         f'<label>appel propre <select id="own">'
         f'<option value="any" selected>avec appel propre</option>'
         f'<option value="all">tous</option><option value="PASS">PASS seulement</option>'

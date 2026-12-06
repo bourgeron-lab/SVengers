@@ -49,6 +49,7 @@ review found in the true ones hold:
 * few samples outside the child's family carry the site in the cohort
   genotypes: at most ``max_other_carriers`` or ``max_other_carrier_frac`` of
   the pedigree's samples, whichever is larger (10 on dataset_paper's 2 000).
+  Any non-reference genotype counts, the weak ones too (``_carriers_by_family``).
   The fraction holds from ``max_other_frac_min_size`` (10 kb) only: once PASS
   calls kept their non-reference genotype (v2.5), 262 of 275 new confirmed
   de novo deletions under 1 kb of dataset_paper had 6 to 10 carriers in other
@@ -359,7 +360,17 @@ def own_call_paths(calls_dir: str | Path, samples) -> dict[str, str]:
 def _carriers_by_family(rec, family_of: dict[str, str],
                         parents: frozenset[str] = frozenset()) -> dict[str, list[int]]:
     """[carriers, carriers who are a parent in the pedigree] (a non-reference
-    allele) of the record per pedigree family, over the decoded samples."""
+    allele) of the record per pedigree family, over the decoded samples.
+
+    Any non-reference genotype counts, a low GQ or FORMAT/FT=WeakSupport
+    included, although the trios read those as missing: carriers in other
+    families measure how shared the site is, and a site many unrelated samples
+    carry weakly is a polymorphism or an artefact-prone locus. Counting only the
+    confident ones (GQ >= 20, no WeakSupport; tried for 3.0 on dataset_paper)
+    confirmed 11 more PASS deletions and duplications, every one at such a
+    site (a 47 kb duplication with 119 WeakSupport carriers outside the family,
+    a 244 kb deletion "de novo" in three children with 22 carriers in all), and
+    1,657 more inversions."""
     out: dict[str, list[int]] = {}
     for s, fmt in rec.samples.items():
         gt = fmt.get("GT")

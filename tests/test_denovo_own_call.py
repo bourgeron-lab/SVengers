@@ -11,14 +11,16 @@ from svengers.ped import parse_ped
 SAMPLES = ("C", "F", "M", "U")   # U: unrelated, carrier where the site says so
 
 
-def _cohort(path, sites, unrelated=()):
+def _cohort(path, sites, unrelated=(), u_gq=50, u_ft=None):
     """sites: [(id, svtype, start, end, child_gt)], parents 0/0, GQ 50 everywhere; U 0/1 at
-    the ``unrelated`` site ids."""
+    the ``unrelated`` site ids, of GQ ``u_gq`` and FORMAT/FT ``u_ft`` there."""
     h = pysam.VariantHeader()
     h.contigs.add("chr1", length=1_000_000)
     h.info.add("SVTYPE", "1", "String", "t")
     h.formats.add("GT", "1", "String", "g")
     h.formats.add("GQ", "1", "Integer", "q")
+    if u_ft is not None:
+        h.formats.add("FT", "1", "String", "f")
     for s in SAMPLES:
         h.add_sample(s)
     with pysam.VariantFile(str(path), "wz", header=h) as out:
@@ -30,6 +32,12 @@ def _cohort(path, sites, unrelated=()):
                 r.samples[smp]["GT"] = (cgt if smp == "C" else
                                         (0, 1) if smp == "U" and sid in unrelated else (0, 0))
                 r.samples[smp]["GQ"] = 50
+                if u_ft is not None:
+                    r.samples[smp]["FT"] = "PASS"   # cohort-filter writes FT for everyone
+                if smp == "U" and sid in unrelated:
+                    r.samples[smp]["GQ"] = u_gq
+                    if u_ft is not None:
+                        r.samples[smp]["FT"] = u_ft
             out.write(r)
     pysam.tabix_index(str(path), preset="vcf", force=True)
 
@@ -150,6 +158,20 @@ def test_other_carriers_make_it_weak(tmp_path):
                          calls_dir=tmp_path / "samples", max_other_carriers=0,
                          max_other_carrier_frac=0.25, max_other_frac_min_size=min_size)
         assert _rows(tmp_path / "m.tsv")["own_pass"]["inheritance"] == want
+
+
+def test_weak_carriers_in_other_families_count(tmp_path):
+    """Carriers in other families measure how shared a site is: a low-GQ or
+    FORMAT/FT=WeakSupport genotype counts, though the trios read it as missing
+    (counting only confident carriers confirmed de novo at sites dozens of
+    unrelated samples carry weakly)."""
+    ped = _setup(tmp_path)
+    for kw in ({"u_gq": 10}, {"u_ft": "WeakSupport"}, {"u_gq": 20, "u_ft": "PASS"}):
+        _cohort(tmp_path / "cohort.vcf.gz", SITES, unrelated={"own_pass"}, **kw)
+        run_ped_annotate(tmp_path / "cohort.vcf.gz", ped, tmp_path / "m.tsv", None,
+                         calls_dir=tmp_path / "samples", max_other_carriers=0)
+        r = _rows(tmp_path / "m.tsv")["own_pass"]
+        assert (r["other_carriers"], r["inheritance"]) == ("1", "denovo_weak")
 
 
 def test_clingen_locus_lifts_the_carrier_limit(tmp_path):

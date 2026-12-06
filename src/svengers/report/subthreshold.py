@@ -8,9 +8,12 @@ from pathlib import Path
 import numpy as np
 import pysam
 
+from ..sexes import site_mode
 from ..vcfout import span as vcf_span
 from ..vcfout import spec_coords
+from .cohortvcf import copies_at, site_copies
 from .collapse import _reannotate
+from .labels import gt_text
 
 # Sub-threshold tier: a call the filter model under-scores but whose depth is
 # unambiguous, private to its family and hitting an established dominant NDD
@@ -118,9 +121,28 @@ class SubCalls:
         return {self.samples[k] for k in np.unique(x_[hit])}
 
 
-def _sample_subthreshold(vcf_path: Path) -> list[tuple] | None:
+def clear_cn(svtype: str, cn: int, copies: int = 2) -> bool:
+    """A copy number that leaves no doubt about the type, against the carrier's own
+    copies at the call: a deletion below them, a duplication above (CN <= 1 and
+    CN >= 3 with two copies; on a man's chrX outside the PARs CN 0 and CN >= 2)."""
+    if copies <= 0:
+        return False
+    return cn < copies if svtype == "DEL" else svtype == "DUP" and cn > copies
+
+
+def sub_gt(svtype: str, cn: int, copies: int = 2) -> str:
+    """The genotype a sub-threshold row shows, from the call's copy number: with one
+    copy haploid (``1``); else a duplication 0/1, a deletion 0/1 at CN 1, 1/1 at 0."""
+    if copies == 1:
+        return gt_text(2, 1)
+    return "0/1" if svtype == "DUP" or cn == 1 else "1/1"
+
+
+def _sample_subthreshold(task) -> list[tuple] | None:
     """One genome's sub-threshold candidates (see subthreshold_candidates);
-    None when its VCF is missing or unreadable."""
+    None when its VCF is missing or unreadable. ``task``: (VCF path, the sample's
+    SamplePloidy or None)."""
+    vcf_path, ploidy = task
     if not vcf_path.exists():
         return None
     calls = []
@@ -136,9 +158,9 @@ def _sample_subthreshold(vcf_path: Path) -> list[tuple] | None:
                 cn, gq = fmt.get("CN"), fmt.get("GQ")
                 if cn is None or gq is None or gq < SUB_MIN_GQ:
                     continue
-                if not ((svtype == "DEL" and cn <= 1) or (svtype == "DUP" and cn >= 3)):
-                    continue
                 start, end = vcf_span(rec, spec)
+                if not clear_cn(svtype, cn, copies_at(ploidy, site_mode(rec.contig, start, end))):
+                    continue
                 end = min(end, lengths.get(rec.contig) or end)
                 if end - start < SUB_MIN_SIZE:
                     continue
@@ -149,16 +171,19 @@ def _sample_subthreshold(vcf_path: Path) -> list[tuple] | None:
     return calls
 
 
-def subthreshold_candidates(run_dir: Path, samples: list[str], jobs: int = 1) -> SubCalls:
+def subthreshold_candidates(run_dir: Path, samples: list[str], jobs: int = 1,
+                            ploidy: dict | None = None) -> SubCalls:
     """The calls rejected by the score alone (FILTER is exactly LowSQ) with a
-    clear copy number (DEL CN <= 1, DUP CN >= 3), GQ >= SUB_MIN_GQ and >=
+    clear copy number (``clear_cn``: DEL CN <= 1, DUP CN >= 3 with two copies, from
+    each sample's ``ploidy`` on chrX and chrY), GQ >= SUB_MIN_GQ and >=
     SUB_MIN_SIZE, from the published per-sample VCFs (read in parallel with
     ``jobs`` > 1, added in sample order)."""
     from ..parallel import pmap
 
     out = SubCalls()
-    paths = [run_dir / "samples" / s / f"{s}.filtered.vcf.gz" for s in samples]
-    for s, calls in zip(samples, pmap(_sample_subthreshold, paths, jobs), strict=True):
+    tasks = [(run_dir / "samples" / s / f"{s}.filtered.vcf.gz", (ploidy or {}).get(s))
+             for s in samples]
+    for s, calls in zip(samples, pmap(_sample_subthreshold, tasks, jobs), strict=True):
         if calls:
             out.add(s, calls)
     return out.freeze()
@@ -201,6 +226,7 @@ def subthreshold_events(members: list[str], cands: SubCalls,
                         segdup_iv=None, lcr_iv=None,
                         skip: set[str] | frozenset = frozenset(),
                         sex_aneuploid: dict[str, set[str]] | None = None,
+                        ploidy: dict | None = None,
                         ) -> tuple[list[dict], dict[str, int]]:
     """(rows, masked): family-page rows for the members' sub-threshold calls
     (see SUB_*) found in no genome outside the family and not already on the
@@ -209,7 +235,7 @@ def subthreshold_events(members: list[str], cands: SubCalls,
     pieces are joined ("SOUS-SEUIL GRANDE DUP"; not on a sex chromosome whose
     copy number the carrier's karyotype changes, ``sex_aneuploid``);
     `masked` = {member: n} of the members past SUB_MAX_PER_SAMPLE, whose rows
-    are left out."""
+    are left out. ``ploidy`` (cohort_ploidy) gives the genotypes their copies."""
     fam = set(members)
     rows, masked = [], {}
     for m in members:
@@ -260,7 +286,8 @@ def subthreshold_events(members: list[str], cands: SubCalls,
                            + (f" · {len(c['pieces'])} appels joints" if len(c.get("pieces", ())) > 1 else "")
                            + (f" · appel aussi chez {', '.join(also)}" if also else ""),
                 "carriers": [m],
-                "gt": [("0/1" if c["svtype"] == "DUP" or c["cn"] == 1 else "1/1",
+                "gt": [(sub_gt(c["svtype"], c["cn"], site_copies(
+                            ploidy or {}, m, site_mode(c["contig"], c["start"], end))),
                         str(c["gq"]), str(c["cn"])) if x == m else ("—", "", "")
                        for x in members],
                 "n_sites": 1, "_ids": [], "sub": True,
