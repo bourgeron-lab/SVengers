@@ -841,3 +841,45 @@ def test_ped_annotate_chry_trios_without_the_mother(tmp_path):
 
     [row] = sweep(path, ped, thresholds=[0])
     assert (row["n_genotyped"], row["n_denovo"]) == (3, 1)
+
+
+def test_cohort_filter_par_genotypes_follow_the_tables(tmp_path):
+    """In the PARs of chrX a man has two copies: his GT is diploid and counts two
+    alleles. Tables genotyped at the PAR copies (``ploidy_par`` 2) put him in the
+    Hardy-Weinberg test; tables before 3.0 (``ploidy_par`` -1, his PAR genotyped
+    at one copy) leave him out, as before."""
+    import pysam
+
+    from svengers.cohort.genotyper import GENOTYPE_COLUMNS
+    from svengers.cohort.gtable import SiteList, TableBuilder
+    from svengers.cohort.metrics import run_cohort_filter
+
+    men, women = [f"M{k}" for k in range(6)], [f"F{k}" for k in range(6)]
+    sites = [("P1", "chrX", 1_000_000, 1_010_000, "DEL", 6)]   # inside PAR1
+    _write_sites_vcf(tmp_path / "sites.vcf.gz", sites)
+    digest = SiteList(tmp_path / "sites.vcf.gz", ids=False).digest
+
+    def run(par, out):
+        paths = []
+        for smp in men + women:
+            male = smp[0] == "M"
+            gt, cn = ("1/1", 0) if male else ("0/0", 2)      # every man 1/1: no het at all
+            tb = TableBuilder(1)
+            tb.set_row(0, dict(zip(GENOTYPE_COLUMNS, [
+                "P1", "chrX", 1_000_000, 1_010_000, "DEL", smp, gt, 40, cn, 1.0, cn / 2,
+                0, 0, 0, 0, "", 0, 30, "",
+            ], strict=False)))
+            path = tmp_path / f"{out}_{smp}.gt.npz"
+            tb.save(path, smp, digest, ploidy_x=1 if male else 2, ploidy_y=1 if male else 0,
+                    ploidy_par=par if male else (2 if par > 0 else -1))
+            paths.append(path)
+        run_cohort_filter(tmp_path / "sites.vcf.gz", paths, tmp_path / f"{out}.vcf.gz")
+        with pysam.VariantFile(str(tmp_path / f"{out}.vcf.gz")) as vf:
+            return next(iter(vf))
+
+    new, old = run(2, "new"), run(-1, "old")
+    for rec in (new, old):
+        assert rec.samples["M0"]["GT"] == (1, 1) and rec.samples["F0"]["GT"] == (0, 0)
+        assert (rec.info["AN"], rec.info["AC"]) == (24, (12,))
+    assert new.info["HWE_P"] < 0.01          # 6 x 1/1 and 6 x 0/0 founders, no het
+    assert old.info["HWE_P"] == 1.0          # the women alone, all 0/0

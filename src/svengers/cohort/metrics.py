@@ -32,10 +32,13 @@ table's ploidy, svengers.sexes; the copy number of its reference genotypes
 on chrX for tables without it) and are written to the header, one
 ``##svengers_ploidy`` line per sample, for ped-annotate and the report; a
 pedigree sex the store contradicts is flagged there (Mismatch=1). In the
-PARs everyone has two copies, but the genotypers still read a man's PAR at
-his chrX ploidy (0/0 or 1/1), so HWE stays on the founders genotyped with
-two copies, and CNDiscordant compares a carrier's CN with the ploidy its
-genotype was called at. HWE is not tested on chrY. HighCarrierFrac takes
+PARs of chrX a sample carries its chrX and chrY copies together (two for a
+man and a woman; sexes.par_copies), and its genotype there is called at
+those copies (the table's ``ploidy_par``; tables before 3.0 called it at the
+chrX ploidy, a man's 0/0 or 1/1). HWE takes the founders genotyped with two
+copies, CNDiscordant compares a carrier's CN with the ploidy its genotype
+was called at, and AN counts the alleles of the written GT (two at most: an
+XXX or an XXY is written diploid). HWE is not tested on chrY. HighCarrierFrac takes
 each sex's carrier fraction on chrX / chrY: pooled, the two sexes hid chrX
 artifacts (a junction artifact carried by 96 % of the women and half of the
 men sat at 0.6-0.75 of the cohort, below ``carrier_frac_max``).
@@ -437,6 +440,7 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
     sh = _SHARED
     samples, is_founder = sh["samples"], sh["is_founder"]
     px, py = sh["px"], sh["py"]       # chrX / chrY copies of each sample (svengers.sexes)
+    pcop, ppar = sh["pcop"], sh["ppar"]  # copies in the PARs of chrX, ploidy of their genotypes
     one_x = px == 1
     two = np.full(len(samples), 2, dtype=np.int8)
     gtp = np.full((i1 - i0, len(samples)), 2, dtype=np.int8)   # ploidy of each written GT
@@ -484,14 +488,18 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
             svtype = rec.info.get("SVTYPE", "")
             mode = site_mode(rec.contig, start, end)
             sex_contig = mode != "auto"
-            # copies: what the sample carries here (AN, the written GT); model: the
-            # ploidy its genotype was called at (store contig ploidy: a man's PAR too)
+            # copies: what the sample carries here (the written GT, haploid at one);
+            # model: the ploidy its genotype was called at (tables before 3.0: the
+            # chrX ploidy in the PARs too); chrY's PARs are masked in GRCh38
             if mode == "auto":
                 copies = model = two
+            elif mode == "par" and rec.contig in ("chrX", "X"):
+                copies, model = pcop, ppar
             elif mode == "par":
-                copies, model = two, (px if rec.contig in ("chrX", "X") else py)
+                copies, model = two, py
             else:
                 copies = model = px if mode == "x" else py
+            alleles = np.minimum(copies, 2)    # of the written GT: AN, AC
             gtp[j] = copies
             b_nalt[j][copies == 0] = -1     # a woman on chrY: no genotype
             hit = known.lookup(rec.contig, start, end, svtype) if known is not None else None
@@ -529,8 +537,8 @@ def _write_chunk(task: tuple[int, int, str]) -> dict[str, int]:
                 ft[j] = np.where(weak, FT_WEAK, np.where(called, FT_PASS, FT_MISSING))
 
             ns = int(called.sum())
-            an = int(copies[called].sum())
-            ac = int(np.minimum(col_nalt, copies)[called].sum())   # a man's 1/1 is one allele
+            an = int(alleles[called].sum())
+            ac = int(np.minimum(col_nalt, alleles)[called].sum())   # a man's 1/1 is one allele
             ncar = int((col_nalt > 0).sum())
             f = is_founder & called
             if sex_contig:
@@ -861,6 +869,13 @@ def run_cohort_filter(
         sexes = _sample_sexes(samples, ordered, sites.x_sites, pedigree, jobs)
         px = np.array([sexes[s].x for s in samples], dtype=np.int8)
         py = np.array([sexes[s].y for s in samples], dtype=np.int8)
+        pcop = np.array([sexes[s].at("par") for s in samples], dtype=np.int8)
+        ppar = np.array([t.ploidy_par if t.ploidy_par >= 0 else sexes[s].x
+                         for s, t in zip(samples, ordered, strict=True)], dtype=np.int8)
+        n_old = sum(t.ploidy_par < 0 for t in ordered)
+        if n_old:
+            logger.info("cohort-filter: %d tables genotyped the PARs of chrX at the chrX ploidy "
+                        "(text tables, or written before 3.0)", n_old)
         pos = {s: k for k, s in enumerate(samples)}
         trios = [
             (pos[c.sample_id], pos[f.sample_id], pos[m.sample_id])
@@ -872,7 +887,7 @@ def run_cohort_filter(
         logger.info("cohort-filter: %d complete trios (LowTransmission, DeNovoExcess)",
                     len(trios))
         _SHARED.update(
-            tables=ordered, samples=samples, px=px, py=py,
+            tables=ordered, samples=samples, px=px, py=py, pcop=pcop, ppar=ppar,
             is_founder=np.array([s in founders for s in samples]),
             sites_vcf=str(sites_vcf),
             offsets=np.array(sites.offsets, dtype=np.int64) if sites.offsets else None,

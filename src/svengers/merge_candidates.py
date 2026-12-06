@@ -66,10 +66,11 @@ def reconcile(
     config: Config,
 ) -> list[CNVCall]:
     calls: list[CNVCall] = []
+    # a segment called against its own baseline (a PAR) is typed against it
     seg_calls = [
-        segment_to_call(contig, seg, bin_size, ploidy, config)
+        segment_to_call(contig, seg, bin_size, seg.baseline if seg.baseline >= 0 else ploidy, config)
         for seg in segments
-        if seg.cn != ploidy
+        if seg.cn != (seg.baseline if seg.baseline >= 0 else ploidy)
     ]
     used_junction = np.zeros(len(junctions), dtype=bool)
     # junctions per type, sorted by start: a call only looks at those whose

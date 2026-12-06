@@ -44,6 +44,7 @@ class Segment:
     masked_frac: float
     trim_left: int = 0    # masked bins trimmed off the start (breakpoint uncertainty)
     trim_right: int = 0   # masked bins trimmed off the end
+    baseline: int = -1    # copies of the region it lies in (a PAR); -1: the contig's ploidy
 
 
 # ------------------------------------------------------------------ core HMM (numba)
@@ -241,12 +242,17 @@ def segment_contig(
     bridge_max_gap_frac: float = 0.05,
     bridge_max_ratio_diff: float = 0.15,
     extra_sd: np.ndarray | None = None,
+    baseline_track: np.ndarray | None = None,
 ) -> tuple[list[Segment], np.ndarray]:
     """Run the HMM on one contig; return non-baseline segments and the CN path.
 
     With ``bridge_max_gap_bins`` > 0, same-CN segments split by a short
     interruption are joined (see :func:`bridge_segments`); the path is the
-    raw Viterbi path either way.
+    raw Viterbi path either way. ``baseline_track``: the baseline copies of each
+    bin where they differ along the contig (a man's PARs on chrX, two copies on a
+    one-copy contig; sexes.apply_par), else ``ploidy`` everywhere. The emissions
+    do not depend on it (expected ratio c / 2): runs of one state are cut where
+    the baseline changes, and a piece at its own baseline is no segment.
     """
     n = len(ratio)
     if n == 0:
@@ -257,9 +263,9 @@ def segment_contig(
         emit = emit + baf_weight * baf_emit
 
     k = max_cn + 1
-    baseline = min(ploidy, max_cn)
+    base = np.minimum(np.full(n, ploidy) if baseline_track is None else baseline_track, max_cn)
     log_pi = np.full(k, np.log(1e-6))
-    log_pi[baseline] = np.log(1 - 1e-6 * (k - 1))
+    log_pi[int(base[0])] = np.log(1 - 1e-6 * (k - 1))
     log_stay = float(np.log1p(-transition * (k - 1)))
     log_switch = float(np.log(transition))
 
@@ -267,14 +273,19 @@ def segment_contig(
     gamma = _forward_backward(emit, log_stay, log_switch, log_pi)
 
     segments: list[Segment] = []
-    boundaries = np.flatnonzero(np.diff(path)) + 1
+    boundaries = np.flatnonzero((np.diff(path) != 0) | (np.diff(base) != 0)) + 1
     starts = np.concatenate(([0], boundaries))
     ends = np.concatenate((boundaries, [n]))
     for s, e in zip(starts, ends, strict=True):
         cn = int(path[s])
-        if cn == baseline:
+        if cn == base[s]:
             continue
         unmasked = ~mask[s:e]
+        cut = (s > 0 and path[s - 1] == cn) or (e < n and path[e] == cn)
+        if cut and not unmasked.any():
+            # a state the path only carried through masked bins into a region of
+            # another baseline (a PAR whose bins are all masked): no evidence
+            continue
         segments.append(
             Segment(
                 start_bin=int(s),
@@ -284,6 +295,7 @@ def segment_contig(
                 mean_ratio=float(ratio[s:e][unmasked].mean()) if unmasked.any() else float("nan"),
                 n_bins=int(e - s),
                 masked_frac=float(mask[s:e].mean()),
+                baseline=-1 if baseline_track is None else int(base[s]),
             )
         )
     n_raw = len(segments)
@@ -338,6 +350,7 @@ def trim_masked_ends(seg: Segment, ratio: np.ndarray, mask: np.ndarray,
         masked_frac=float(mask[s:e].mean()),
         trim_left=seg.trim_left + s - seg.start_bin,
         trim_right=seg.trim_right + seg.end_bin - e,
+        baseline=seg.baseline,
     )
 
 
@@ -379,7 +392,7 @@ def bridge_segments(
             gap = nxt.start_bin - run[-1].end_bin
             if gap > max_gap_bins:
                 break
-            if nxt.cn != seg.cn:
+            if nxt.cn != seg.cn or nxt.baseline != seg.baseline:
                 j += 1  # a segment inside the interruption (or past it: gap check above)
                 continue
             ok = (
@@ -413,6 +426,7 @@ def bridge_segments(
                 mean_ratio=float(ratio[unmasked].mean()) if len(unmasked) else float("nan"),
                 n_bins=end - start,
                 masked_frac=float(mask[start:end].mean()),
+                baseline=seg.baseline,
             )
         )
     out.sort(key=lambda s: (s.start_bin, s.end_bin))

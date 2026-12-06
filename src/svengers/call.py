@@ -39,6 +39,7 @@ from .reference import (
     reference_id,
 )
 from .segment import hmm
+from .sexes import apply_par, par_view, pon_profile  # noqa: F401 (pon_profile re-exported)
 from .variants import CNVCall
 from .vcfout import write_vcf
 
@@ -79,19 +80,6 @@ def estimate_sex_ploidy(
         "male" if is_male else "female",
     )
     return ploidy
-
-
-def pon_profile(kind: str, ploidy: int) -> tuple[str, float]:
-    """(panel profile, level) for one contig. The level is the copy number
-    of the PROFILE / 2, not the sample's: ``normalize`` returns the ratio in
-    diploid units (ratio / panel median x level), which the HMM compares to
-    the contig's own ploidy — an XXX chrX on the female profile reads 1.5
-    against ploidy 3, an XYY chrY on the male profile 1.0 against ploidy 2."""
-    if kind == "X":
-        return ("male", 0.5) if ploidy == 1 else ("female", 1.0)
-    if kind == "Y":
-        return ("male", 0.5) if ploidy > 0 else ("female", 0.0)
-    return "all", 1.0
 
 
 def sex_karyotype(sample, bin_size, raw, mask, baf, pon_path) -> dict:
@@ -548,9 +536,14 @@ def run_call(
         finally:
             _HIDDEN_CTX = None
     calls: list[CNVCall] = []
+    # the PARs of chrX at their own copies (sexes.par_view: a man's are diploid)
+    x_copies = ploidy.get("chrX", ploidy.get("X", -1))
+    y_copies = ploidy.get("chrY", ploidy.get("Y", -1))
     for name in call_names:
         if ploidy[name] == 0:
             continue  # chrY in females
+        par = par_view(name, ploidy[name], x_copies, y_copies, bool(pon_path))
+        ratio_c, base_track = apply_par(ratio[name], par, bin_size, ploidy[name])
         pos, vaf, _dp = baf[name]
         baf_emit = None
         if len(pos) and config.segment.baf_weight > 0:
@@ -558,13 +551,14 @@ def run_call(
                 pos, vaf, bins.n_bins[name], bin_size, config.segment.max_cn
             )
         segments, _path = hmm.segment_contig(
-            ratio[name], mask[name], ploidy[name],
+            ratio_c, mask[name], ploidy[name],
             config.segment.max_cn, config.segment.transition,
             baf_emit=baf_emit, baf_weight=config.segment.baf_weight,
             bridge_max_gap_bins=config.segment.bridge_max_gap_bins,
             bridge_max_gap_frac=config.segment.bridge_max_gap_frac,
             bridge_max_ratio_diff=config.segment.bridge_max_ratio_diff,
             extra_sd=extra_sd.get(name),
+            baseline_track=base_track,
         )
         junctions = []
         ev = None
@@ -592,12 +586,13 @@ def run_call(
             name, segments, junctions, bin_size, ploidy[name], config
         )
         data = ContigData(
-            ratio=ratio[name], mask=mask[name],
+            ratio=ratio_c, mask=mask[name],
             baf_pos=pos, baf_vaf=vaf,
             bin_size=bin_size, ploidy=ploidy[name],
             mean_depth=coverage,
-            sigma0=hmm.fit_sigma0(ratio[name], mask[name], ploidy[name]),
+            sigma0=hmm.fit_sigma0(ratio_c, mask[name], ploidy[name]),
             extra_sd=extra_sd.get(name),
+            par=par,
             pair_min_size=(max(int(config.genotype.ref_pair_min_sigma * insert.sigma),
                                config.genotype.ref_pair_min_bp)
                            if insert.sigma else 2**62),

@@ -217,3 +217,42 @@ def test_fully_masked_segment_is_not_trimmed():
     mask = np.ones(30, dtype=bool)
     gamma = np.full((30, 6), 1 / 6)
     assert hmm.trim_masked_ends(seg, np.ones(30), mask, gamma) is seg
+
+
+def test_baseline_track_reads_a_region_at_its_own_copies():
+    """A man's chrX with its PAR at two copies (sexes.apply_par): a heterozygous
+    deletion there is CN 1 against baseline 2, the one X outside is no event, and
+    a deletion of it is CN 0 against baseline 1. Read at one copy throughout, the
+    whole PAR was a duplication."""
+    from svengers.config import Config
+    from svengers.merge_candidates import reconcile
+
+    rng = np.random.default_rng(3)
+    ratio = np.r_[rng.normal(1.0, 0.06, 1000), rng.normal(0.5, 0.05, 1000)]
+    ratio[300:400] = rng.normal(0.5, 0.05, 100)            # het DEL in the PAR
+    ratio[1500:1550] = np.abs(rng.normal(0.01, 0.01, 50))  # the X deleted
+    mask = np.zeros(2000, dtype=bool)
+    track = np.r_[np.full(1000, 2), np.full(1000, 1)]
+    segments, _ = hmm.segment_contig(ratio, mask, ploidy=1, max_cn=5, transition=1e-6,
+                                     baseline_track=track)
+    got = sorted((s.cn, s.baseline, s.start_bin, s.end_bin) for s in segments)
+    assert [(cn, b) for cn, b, *_ in got] == [(0, 1), (1, 2)]
+    assert all(abs(s - e0) <= 2 and abs(e - e1) <= 2
+               for (_, _, s, e), (e0, e1) in zip(got, [(1500, 1550), (300, 400)], strict=True))
+    calls = reconcile("chrX", segments, [], 1000, 1, Config())
+    assert sorted((c.svtype, c.cn) for c in calls) == [("DEL", 0), ("DEL", 1)]
+    flat, _ = hmm.segment_contig(ratio, mask, ploidy=1, max_cn=5, transition=1e-6)
+    assert any(s.cn == 2 and s.n_bins > 500 for s in flat)
+
+
+def test_baseline_track_adds_no_event_through_masked_bins():
+    """A PAR whose bins are all masked: the path carries the one-copy state through
+    them, which is no deletion of the PAR."""
+    rng = np.random.default_rng(4)
+    ratio = rng.normal(0.5, 0.05, 2000)
+    mask = np.zeros(2000, dtype=bool)
+    mask[:500] = True
+    track = np.r_[np.full(500, 2), np.full(1500, 1)]
+    segments, _ = hmm.segment_contig(ratio, mask, ploidy=1, max_cn=5, transition=1e-6,
+                                     baseline_track=track)
+    assert segments == []

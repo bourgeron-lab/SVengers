@@ -211,6 +211,30 @@ now uploads `dist/svengers-*` only.
   +11, DUP +6), confirmed de novo unchanged (2,534), MVR median 0.0234 → 0.0235. New module
   `svengers.sexes`; tests: `tests/test_sexes.py`, `tests/test_cohort.py`, `tests/test_ped.py`,
   `tests/test_bench_cohort.py`.
+- **Pseudo-autosomal regions at their copies** (W3a, correctness). GRCh38 hard-masks the
+  chrY PARs, so a man's chrY PAR reads map to chrX, where his PARs carry two copies; `call`
+  (HMM and genotyper), `genotype` and `cohort-filter` read them at one, as the rest of his
+  chrX. With `--pon` the panel's male profile divided them by 0.5 on top (a man's PAR ratio
+  is stored at 0.5 like the rest of his chrX, raw depth ~1.0), so a heterozygous deletion
+  there fell between states. Now chrX's PARs are read at the chrX + chrY copies (two in a
+  man or a woman, three in an XXY, one in an X0) and the ratio is rescaled by the inverse
+  of the panel profile's level where it is read (the stored depth is unchanged); the HMM
+  takes a per-bin baseline (`Segment.baseline`) and cuts its segments at the PAR boundary.
+  The genotype table records `ploidy_par`, and `cohort-filter` genotypes the PARs at it
+  (tables before 3.0: at the chrX ploidy, as before); `AN` counts at most two alleles per
+  genotype, and HWE in the PARs takes the men whose tables carry `ploidy_par`. A man's
+  chrX noise (`sigma0`) is no longer fitted partly on his PAR bins. Platinum: the women's
+  calls are identical, the son's change in his PARs only (non-PASS DUPs 524 → 250, most a
+  whole PAR at two copies read as a gain); metrics unchanged. HG002: changes in the PARs
+  only, v5q DEL TP ±2, FP unchanged. dataset_paper re-genotyped (2,670 tables): outside
+  chrX identical, women's chrX identical, men's chrX outside the PARs 0.016 % of
+  genotypes changed; in the PARs men's genotypes now follow the women's (DEL 0/1 43.9 %
+  and 1/1 0.25 %, women 42.6 % and 0.08 %; before, 41 % of men's were 1/1). cohort-filter:
+  autosomes identical, no FILTER change on chrX outside the PARs, PAR PASS sites 752 → 687
+  (men join the HWE test of the PAR artifact sites), no sex `Mismatch` left. Cohort gate
+  OK: de novo 13,168 → 13,088, confirmed 2,534 → 2,531, MVR median 0.0235 → 0.0236. Tests:
+  `tests/test_sexes.py`, `tests/test_hmm.py`, `tests/test_likelihood.py`,
+  `tests/test_regenotype.py`, `tests/test_cohort.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A
