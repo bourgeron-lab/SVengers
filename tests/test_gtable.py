@@ -193,6 +193,30 @@ def test_binary_and_text_tables_give_the_same_cohort_vcf(tmp_path, jobs):
     assert sum(r.info["NS"] > 0 for r in vcf if r.contig == "chrX") == 15
 
 
+def test_two_tables_of_one_sample_and_a_run_without_sites(tmp_path):
+    """A sample's second table silently replaced its first: an error now. With
+    no site at all, every table has no row and all were left out ("No
+    genotype tables"): the cohort VCF has the samples and no record."""
+    from svengers.cohort.metrics import run_cohort_filter
+
+    sites = _sites(tmp_path / "sites.vcf.gz")
+    text, binary = _tables(tmp_path, sites, n_samples=4)
+    with pytest.raises(ValueError, match="two genotype tables of sample S01"):
+        run_cohort_filter(tmp_path / "sites.vcf.gz", binary + [text[1]], tmp_path / "d.vcf.gz")
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pysam.VariantFile(str(tmp_path / "sites.vcf.gz")) as v, \
+            pysam.VariantFile(str(empty / "sites.vcf.gz"), "wz", header=v.header):
+        pass
+    pysam.tabix_index(str(empty / "sites.vcf.gz"), preset="vcf", force=True)
+    _, binary0 = _tables(empty, [], n_samples=4)
+    counts = run_cohort_filter(empty / "sites.vcf.gz", binary0, empty / "cohort.vcf.gz", jobs=2)
+    assert counts["sites"] == 0
+    with pysam.VariantFile(str(empty / "cohort.vcf.gz")) as vcf:
+        assert list(vcf.header.samples) == ["S00", "S01", "S02", "S03"] and not list(vcf)
+
+
 def _pysam_samples(nalt, gq, cn, rd, pe, sr, rq, ft, has_ft):
     """The sample columns as cohort-filter wrote them through pysam (v2.8)."""
     n_rec, n_s = nalt.shape

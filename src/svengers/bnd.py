@@ -548,7 +548,8 @@ def _annotate_one(args):
     # ~13,000 clusters per genome, nearly all in repeats: the files keep the rest
     bnds = [b for b in bnds if b.flag in ("", "subtelomeric", "common")]
     write_tsv(bnds, BND_FIELDS, d / f"{s}.bnd.tsv")
-    write_bnd_vcf(bnds, contigs, s, d / f"{s}.bnd.vcf.gz", fasta)
+    write_bnd_vcf(bnds, contigs, s, d / f"{s}.bnd.vcf.gz", fasta,
+                  ploidy=dict(store.meta.get("ploidy") or {}))
     write_tsv(rows, TERMINAL_FIELDS, d / f"{s}.terminal.tsv")
     return s, len(bnds), rows
 

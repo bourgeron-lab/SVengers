@@ -51,7 +51,7 @@
 ##INFO=<ID=SPREAD,Number=1,Type=Integer,Description="Breakpoint spread among members (bp)">
 ##INFO=<ID=SQMAX,Number=1,Type=Float,Description="Highest per-sample SQ among the clustered calls">
 ##INFO=<ID=SQMEAN,Number=1,Type=Float,Description="Mean of the per-sample best SQ among carriers">
-##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Signed length">
+##INFO=<ID=SVLEN,Number=.,Type=Integer,Description="Signed length">
 ##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">
 ##INFO=<ID=TR_OPP,Number=1,Type=Integer,Description="Trios (GQ >= 20) with one heterozygous parent and the other 0/0 (autosomes)">
 ##INFO=<ID=TR_RATE,Number=1,Type=Float,Description="Fraction of the TR_OPP trios whose child carries the variant">

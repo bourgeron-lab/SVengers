@@ -21,6 +21,7 @@ import bisect
 import gzip
 import heapq
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -30,7 +31,7 @@ import pysam
 from .. import __version__
 from ..parallel import pmap
 from ..reference import Contig
-from ..vcfout import add_coords_line, clamp_end, span, spec_coords, sv_record
+from ..vcfout import add_coords_line, clamp_end, info_one, new_header, span, spec_coords, sv_record
 
 logger = logging.getLogger(__name__)
 
@@ -256,7 +257,7 @@ def read_sample_calls(
                     passing=passing or not pass_only,
                     sq=sq,
                     junction=has_source and rec.info.get("SOURCE") in ("BOTH", "JUNCTION"),
-                    svlen=abs(int(rec.info.get("SVLEN", 0) or 0)) if svtype == "INS" else 0,
+                    svlen=abs(int(info_one(rec, "SVLEN", 0))) if svtype == "INS" else 0,
                     forced=has_forced and bool(rec.info.get("NONREF_GT")),
                 )
             )
@@ -345,8 +346,12 @@ def run_merge(
     rescue_min_samples: int = 2,
     rescue_total_sq: float = 8.0,
     jobs: int = 1,
+    fasta: str | Path | None = None,
 ) -> int:
     """Merge per-sample VCFs into a sites-only VCF; returns the site count.
+    ``fasta``: the reference of ``contigs``, for REF (``N`` without it). A
+    call on a contig the reference lacks is an error (VCFs called on another
+    reference).
 
     A cluster with no passing member is still emitted (INFO/RESCUE=RECURRENT)
     when >= rescue_min_samples distinct carriers support it and their summed
@@ -367,7 +372,14 @@ def run_merge(
         for key, calls in calls_of.items():
             by_key.setdefault(key, []).extend(calls)
 
-    header = pysam.VariantHeader()
+    contig_order = {c.name: i for i, c in enumerate(contigs)}
+    unknown = sorted({k[0] for k in by_key} - contig_order.keys())
+    if unknown:
+        raise ValueError(
+            f"{len(unknown)} contig(s) of the input VCFs not in the reference "
+            f"({', '.join(unknown[:5])}{', ...' if len(unknown) > 5 else ''}): "
+            "were they called on another reference?")
+    header = new_header()
     header.add_line(f"##source=svengers-merge-{__version__}")
     add_coords_line(header)
     for c in contigs:
@@ -378,7 +390,7 @@ def run_merge(
     header.add_line('##ALT=<ID=INS,Description="Insertion">')
     header.info.add("SVTYPE", "1", "String", "Type of structural variant")
     header.info.add("END", "1", "Integer", "End position")
-    header.info.add("SVLEN", "1", "Integer", "Signed length")
+    header.info.add("SVLEN", ".", "Integer", "Signed length")
     header.info.add("NMEMBERS", "1", "Integer", "Number of clustered per-sample calls")
     header.info.add("NSAMPLES", "1", "Integer", "Number of distinct carrier samples")
     header.info.add("SPREAD", "1", "Integer", "Breakpoint spread among members (bp)")
@@ -396,7 +408,6 @@ def run_merge(
         "(RECURRENT: rescued by cross-sample recurrence of sub-threshold calls)",
     )
 
-    contig_order = {c.name: i for i, c in enumerate(contigs)}
     contig_length = {c.name: c.length for c in contigs}
     work = [
         (contig, contig_length.get(contig), rescue_min_samples, rescue_total_sq)
@@ -419,6 +430,7 @@ def run_merge(
     with (
         pysam.VariantFile(out_path, mode, header=header) as out,
         gzip.open(members_path(out_path), "wt") as mem,
+        (pysam.FastaFile(str(fasta)) if fasta else nullcontext()) as fa,
     ):
         for (contig, *_), sites in zip(work, per_contig, strict=True):
             for start, end, svtype, info, own in sites:
@@ -431,7 +443,7 @@ def run_merge(
                 else:
                     n_sites += 1
                     site_id = f"svengers_site_{n_sites}"
-                rec = sv_record(out, contig, start, end, svtype, site_id)
+                rec = sv_record(out, contig, start, end, svtype, site_id, fasta=fa)
                 for k, v in info:
                     rec.info[k] = v
                 out.write(rec)

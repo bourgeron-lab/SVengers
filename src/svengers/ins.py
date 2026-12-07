@@ -41,6 +41,7 @@ import numpy as np
 from .extract.store import SR_LEFT_CLIP, SR_RIGHT_CLIP
 from .genotype.clipverify import encode
 from .sexes import written_gt
+from .vcfout import new_header, ref_base
 
 logger = logging.getLogger(__name__)
 
@@ -437,7 +438,7 @@ def header_lines() -> list[str]:
         '##ALT=<ID=INS,Description="Insertion">',
         '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">',
         '##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the variant">',
-        '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Signed length of the variant">',
+        '##INFO=<ID=SVLEN,Number=.,Type=Integer,Description="Signed length of the variant">',
         '##INFO=<ID=INS_LEN_MIN,Number=0,Type=Flag,Description="Insertion: SVLEN is a lower bound (the longest clip; no clip rejoins the reference)">',
         '##INFO=<ID=INS_LEN_ALU,Number=0,Type=Flag,Description="Insertion: SVLEN from the clips mapped to the AluY consensus (5\' truncation and poly-A; Dfam DF000000002.4)">',
         '##INFO=<ID=INS_CLIPS_L,Number=1,Type=Integer,Description="Insertion: reads clipped on their left at POS (right flank)">',
@@ -463,10 +464,12 @@ def add_header(header) -> None:
             header.add_line(line)
 
 
-def new_record(vf, v: Insertion, sample: str, ident: str, copies: int = 2):
-    """A pysam record of one insertion: POS = the base before the inserted bases, END = POS."""
+def new_record(vf, v: Insertion, sample: str, ident: str, copies: int = 2, fasta=None):
+    """A pysam record of one insertion: POS = the base before the inserted bases, END = POS;
+    REF the base at POS in ``fasta`` (a pysam.FastaFile; N without it)."""
     start = max(v.pos - 1, 0)
-    rec = vf.new_record(contig=v.contig, start=start, stop=start + 1, alleles=("N", "<INS>"),
+    rec = vf.new_record(contig=v.contig, start=start, stop=start + 1,
+                        alleles=(ref_base(fasta, v.contig, start + 1), "<INS>"),
                         id=ident, filter=v.filters or ["PASS"])
     rec.info["SVTYPE"] = "INS"
     rec.info["SVLEN"] = v.length
@@ -493,12 +496,12 @@ def write_vcf(calls: list[Insertion], sample: str, fasta: str, out: str) -> None
 
     from .reference import read_fai
 
-    hdr = pysam.VariantHeader()
+    hdr = new_header()
     for c in read_fai(fasta):
         hdr.contigs.add(c.name, length=c.length)
     add_header(hdr)
     hdr.add_sample(sample)
-    with pysam.VariantFile(out, "wz", header=hdr) as vf:
+    with pysam.VariantFile(out, "wz", header=hdr) as vf, pysam.FastaFile(str(fasta)) as fa:
         for k, v in enumerate(sorted(calls, key=lambda x: (hdr.contigs[x.contig].id, x.pos))):
-            vf.write(new_record(vf, v, sample, f"svengers_INS_{k}"))
+            vf.write(new_record(vf, v, sample, f"svengers_INS_{k}", fasta=fa))
     pysam.tabix_index(out, preset="vcf", force=True)

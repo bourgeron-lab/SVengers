@@ -124,8 +124,10 @@ def _may_reach(query: bytes, ref: bytes, min_score: float) -> bool:
     return any(query[cuts[i] : cuts[i + 1]] in ref for i in range(k))
 
 
-def microhomology(ref: np.ndarray, start: int, end: int, cap: int = 50) -> int:
-    """Reference homology across the adjacency (start, end): forward + backward."""
+def homology_span(ref: np.ndarray, start: int, end: int, cap: int = 50) -> tuple[int, int]:
+    """(backward, forward): the bases the adjacency (start, end) can slide over
+    on the reference, both breakpoints together, and stay the same junction
+    (the reads cannot tell where in the micro-homology it is)."""
     n = len(ref)
     fwd = 0
     while (
@@ -139,7 +141,12 @@ def microhomology(ref: np.ndarray, start: int, end: int, cap: int = 50) -> int:
         and ref[start - 1 - bwd] == ref[end - 1 - bwd]
     ):
         bwd += 1
-    return fwd + bwd
+    return bwd, fwd
+
+
+def microhomology(ref: np.ndarray, start: int, end: int, cap: int = 50) -> int:
+    """Reference homology across the adjacency (start, end): forward + backward."""
+    return sum(homology_span(ref, start, end, cap))
 
 
 def recover_junctions(
@@ -269,18 +276,22 @@ def recover_junctions(
                 continue
             start_c = int(np.median(s_list))
             end_c = int(np.median(e_list))
+            # base-precise up to the micro-homology, over which the junction
+            # slides: CIPOS = CIEND = (-backward, forward), HOMLEN their sum
+            # (Manta and DELLY left-align and write (0, HOMLEN))
+            bwd, fwd = homology_span(ref, start_c, end_c)
             junctions.append(
                 Junction(
                     svtype=svtype,
                     start=start_c,
                     end=end_c,
-                    cipos=(0, 0),
-                    ciend=(0, 0),
+                    cipos=(-bwd, fwd),
+                    ciend=(-bwd, fwd),
                     pe=0,
                     sr_start=support,
                     sr_end=support,
                     precise=True,
-                    homlen=microhomology(ref, start_c, end_c),
+                    homlen=bwd + fwd,
                 )
             )
     junctions.sort(key=lambda j: (j.start, j.end))
@@ -343,7 +354,7 @@ def merge_junction_sets(
 
 def _refine(existing: Junction, junc: Junction) -> None:
     existing.start, existing.end = junc.start, junc.end
-    existing.cipos = existing.ciend = (0, 0)
+    existing.cipos, existing.ciend = junc.cipos, junc.ciend
     existing.sr_start = max(existing.sr_start, junc.sr_start)
     existing.sr_end = max(existing.sr_end, junc.sr_end)
     existing.cig = max(existing.cig, junc.cig)

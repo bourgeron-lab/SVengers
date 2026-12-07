@@ -3,7 +3,7 @@ import pytest
 
 from svengers.cohort.merge import MemberCall, SiteCluster, _compatible, cluster_calls
 from svengers.cohort.metrics import hwe_exact
-from svengers.vcfout import add_coords_line, span, sv_record
+from svengers.vcfout import add_coords_line, info_one, span, sv_record
 
 
 def _mc(sample, start, end, precise=True, gq=99):
@@ -357,7 +357,7 @@ def test_merge_clamps_site_end_to_contig(tmp_path):
     (site,) = pysam.VariantFile(str(out))
     assert span(site) == (133_250_000, chr12_len)
     assert site.stop == chr12_len  # was 133,276,002
-    assert site.info["SVLEN"] == -(chr12_len - 133_250_000)
+    assert info_one(site, "SVLEN") == -(chr12_len - 133_250_000)
 
 
 def _write_sites_vcf(path, records):

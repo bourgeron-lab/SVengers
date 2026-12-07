@@ -187,3 +187,26 @@ def test_regions_follow_file_order_and_cover_each_record_once(cohort):
         serial = [(r.contig, r.start, r.stop) for r in vf]
         split = [(r.contig, r.start, r.stop) for reg in regions for r in fetch_region(vf, reg)]
     assert split == serial
+
+
+def test_a_vcf_without_records_is_read_in_one_pass(tmp_path):
+    """split_regions gave no region for an indexed VCF without records, and the
+    report (ped-annotate, bench trios likewise) took the samples from the first
+    part: IndexError. One pass over the file instead."""
+    import pysam
+
+    from svengers.parallel import split_regions
+    from svengers.report.cohortvcf import _read_cohort_vcf
+
+    h = pysam.VariantHeader()
+    h.contigs.add("chr1", length=1000)
+    h.formats.add("GT", "1", "String", "Genotype")
+    h.add_samples(["a", "b"])
+    p = tmp_path / "cohort.vcf.gz"
+    with pysam.VariantFile(str(p), "wz", header=h):
+        pass
+    pysam.tabix_index(str(p), preset="vcf", force=True)
+    assert split_regions(p, 4) == [None]
+    samples, sites, nalt, gq, cn = _read_cohort_vcf(p, with_cn=True, jobs=4)
+    assert list(samples) == ["a", "b"] and sites == []
+    assert nalt.shape == gq.shape == cn.shape == (0, 2)

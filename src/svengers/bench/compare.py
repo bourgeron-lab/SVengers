@@ -15,21 +15,21 @@ from pathlib import Path
 import pysam
 
 from ..reference import Contig
-from ..vcfout import add_coords_line, span, spec_coords, sv_record
+from ..vcfout import add_coords_line, new_header, span, spec_coords, sv_record
 from .truth import Stratifier, evaluate
 
 logger = logging.getLogger(__name__)
 
 
 def _norm_header(contigs: list[Contig]) -> pysam.VariantHeader:
-    h = pysam.VariantHeader()
+    h = new_header()
     add_coords_line(h)
     for c in contigs:
         h.contigs.add(c.name, length=c.length)
     h.add_line('##ALT=<ID=DEL,Description="Deletion">')
     h.add_line('##ALT=<ID=DUP,Description="Duplication">')
     h.info.add("SVTYPE", "1", "String", "SV type")
-    h.info.add("SVLEN", "1", "Integer", "Signed SV length")
+    h.info.add("SVLEN", ".", "Integer", "Signed SV length")
     h.info.add("END", "1", "Integer", "End position")
     h.formats.add("GT", "1", "String", "Genotype")
     h.add_sample("S")

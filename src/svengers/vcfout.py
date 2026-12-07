@@ -1,6 +1,11 @@
 """VCF 4.3 output (symbolic <DEL>/<DUP> records) via pysam, and the one
 conversion between VCF and internal coordinates.
 
+Headers written from scratch (``new_header``) say ``VCFv4.3`` (pysam's
+default is 4.2) and declare SVLEN and HOMLEN ``Number=.`` as the 4.3 spec does
+(``Number=1`` before 3.0: ``info_one`` reads both). REF is the reference base at
+POS (``ref_base``; ``N`` without a reference or at an IUPAC code).
+
 Internally an event is 0-based half-open ``[start, end)``: the affected
 bases. In the VCF (4.3 spec for symbolic alleles), POS is the padding base
 before the event and END its last base, so POS = ``start`` and END = ``end``
@@ -21,6 +26,7 @@ import pysam
 from . import __version__
 from .legacy import NAMES
 from .reference import Contig
+from .sexes import region_copies, written_gt
 from .variants import CNVCall
 
 FILTER_DEFS = [
@@ -37,14 +43,15 @@ FILTER_DEFS = [
 INFO_DEFS = [
     ("SVTYPE", "1", "String", "Type of structural variant"),
     ("END", "1", "Integer", "End position of the variant"),
-    ("SVLEN", "1", "Integer", "Signed length of the variant"),
-    ("CIPOS", "2", "Integer", "Confidence interval around POS"),
-    ("CIEND", "2", "Integer", "Confidence interval around END"),
+    ("SVLEN", ".", "Integer", "Signed length of the variant"),
+    ("CIPOS", "2", "Integer", "Confidence interval around POS (imprecise calls; precise ones: "
+                              "the micro-homology the junction can slide over)"),
+    ("CIEND", "2", "Integer", "Confidence interval around END (as CIPOS)"),
     ("SOURCE", "1", "String", "Evidence source: DEPTH, JUNCTION or BOTH"),
     ("NBINS", "1", "Integer", "Number of depth bins spanned"),
     ("MASKFRAC", "1", "Float", "Fraction of spanned bins that are masked"),
     ("IMPRECISE", "0", "Flag", "Breakpoints not base-pair resolved"),
-    ("HOMLEN", "1", "Integer", "Reference micro-homology length at the junction"),
+    ("HOMLEN", ".", "Integer", "Reference micro-homology length at the junction"),
 ]
 
 FORMAT_DEFS = [
@@ -66,8 +73,53 @@ FORMAT_DEFS = [
 ]
 
 
-def make_header(contigs: list[Contig], sample: str, command: str = "") -> pysam.VariantHeader:
+VCF_VERSION = "VCFv4.3"
+
+
+def new_header() -> pysam.VariantHeader:
+    """An empty ``VCFv4.3`` header. pysam starts every header with htslib's
+    ``##fileformat=VCFv4.2`` and the PASS filter, and a second fileformat line
+    added after them is not read: both are removed and written again, in order
+    (PASS keeps filter id 0)."""
     header = pysam.VariantHeader()
+    for rec in list(header.records):
+        rec.remove()
+    header.add_line(f"##fileformat={VCF_VERSION}")
+    header.add_line('##FILTER=<ID=PASS,Description="All filters passed">')
+    return header
+
+
+_ACGT = frozenset("ACGT")
+
+
+def ref_base(fasta: pysam.FastaFile | None, contig: str, pos: int) -> str:
+    """The reference base at the 1-based ``pos`` (a record's POS), upper case;
+    ``N`` without a reference, off the contig, or at an IUPAC code (VCF REF is
+    one of A, C, G, T, N)."""
+    if fasta is None or pos < 1:
+        return "N"
+    try:
+        base = fasta.fetch(contig, pos - 1, pos).upper()
+    except (KeyError, ValueError):
+        return "N"
+    return base if base in _ACGT else "N"
+
+
+def info_one(rec: pysam.VariantRecord, key: str, default=None):
+    """An INFO value as one value: SVLEN and HOMLEN are ``Number=.`` since 3.0
+    (pysam returns a tuple), ``Number=1`` before; ``default`` when absent or
+    undeclared."""
+    try:
+        value = rec.info.get(key)
+    except (KeyError, ValueError):
+        return default
+    if isinstance(value, tuple):
+        value = value[0] if value else None
+    return default if value is None else value
+
+
+def make_header(contigs: list[Contig], sample: str, command: str = "") -> pysam.VariantHeader:
+    header = new_header()
     header.add_line(f"##source=svengers-{__version__}")
     add_coords_line(header)
     if command:
@@ -123,21 +175,23 @@ def span(rec: pysam.VariantRecord, spec: bool = True) -> tuple[int, int]:
 
 
 def sv_record(out, contig: str, start: int, end: int, svtype: str, rec_id: str | None = None,
-              svlen: int = 0):
+              svlen: int = 0, fasta: pysam.FastaFile | None = None):
     """New symbolic record for the internal span ``[start, end)``, with SVTYPE
     and SVLEN set (``out``: a VariantFile or VariantHeader). An event at the
     very contig start has no padding base: it is written from base 1. An
     insertion is a point (its bases come before ``start``): END = POS and
-    SVLEN = ``svlen``, the inserted length."""
+    SVLEN = ``svlen``, the inserted length. REF: the base at POS in ``fasta``
+    (``N`` without it)."""
     start = max(start, 1)
+    ref = ref_base(fasta, contig, start)
     if svtype == "INS":
-        rec = out.new_record(contig=contig, start=start - 1, stop=start, alleles=("N", "<INS>"), id=rec_id)
+        rec = out.new_record(contig=contig, start=start - 1, stop=start, alleles=(ref, "<INS>"), id=rec_id)
         rec.info["SVTYPE"] = svtype
         rec.info["SVLEN"] = svlen
         return rec
     end = max(end, start + 1)
     rec = out.new_record(
-        contig=contig, start=start - 1, stop=end, alleles=("N", f"<{svtype}>"), id=rec_id,
+        contig=contig, start=start - 1, stop=end, alleles=(ref, f"<{svtype}>"), id=rec_id,
     )
     rec.info["SVTYPE"] = svtype
     # htslib recomputes END = POS + |SVLEN| from SVLEN: equal to ``end`` here
@@ -168,7 +222,9 @@ def write_vcf(
     command: str = "",
     karyotype: str | None = None,
     aneuploidies: dict[str, int] | None = None,
+    fasta: str | Path | None = None,
 ) -> None:
+    """A sample's calls VCF; ``fasta``: the reference, for REF (``N`` without it)."""
     header = make_header(contigs, sample, command)
     if karyotype:
         # the sex-chromosome karyotype that set the chrX/chrY baseline: an
@@ -183,16 +239,20 @@ def write_vcf(
 
     path = str(path)
     mode = "wz" if path.endswith(".gz") else "w"
+    fa = pysam.FastaFile(str(fasta)) if fasta else None
     with pysam.VariantFile(path, mode, header=header) as out:
         for i, call in enumerate(calls):
             end = clamp_end(call.start, call.end, lengths.get(call.contig))
             rec = sv_record(out, call.contig, call.start, end, call.svtype,
-                            f"svengers_{call.svtype}_{i + 1}")
+                            f"svengers_{call.svtype}_{i + 1}", fasta=fa)
             rec.info["SOURCE"] = call.source
             rec.info["NBINS"] = call.n_bins
             rec.info["MASKFRAC"] = round(call.masked_frac, 4)
             if not call.precise:
                 rec.info["IMPRECISE"] = True
+            # a precise junction within a micro-homology slides over it
+            # (breakpoints.resolve): its CIPOS/CIEND are not (0, 0)
+            if not call.precise or tuple(call.cipos) != (0, 0) or tuple(call.ciend) != (0, 0):
                 rec.info["CIPOS"] = call.cipos
                 rec.info["CIEND"] = call.ciend
             for key, value in call.info_extra.items():
@@ -223,6 +283,8 @@ def write_vcf(
             if not math.isnan(call.baf_dev):
                 fmt["BAFDEV"] = round(call.baf_dev, 4)
             out.write(rec)
+    if fa is not None:
+        fa.close()
     if mode == "wz":
         pysam.tabix_index(path, preset="vcf", force=True)
 
@@ -301,11 +363,16 @@ def breakend_pos(pos: int, side: str) -> int:
 
 
 def write_bnd_vcf(bnds: list, contigs: list[Contig], sample: str, path: str | Path,
-                  fasta: str | Path, command: str = "") -> int:
+                  fasta: str | Path, command: str = "", ploidy: dict | None = None) -> int:
     """Junctions of `svengers bnd` (bnd.Bnd) as VCF breakend pairs (two records
     per junction, MATEID / EVENT). Junctions whose ends have no split-read
     pileup have no orientation (pairs are stored without strands) and are
-    left to the TSV. Returns the number of junctions written."""
+    left to the TSV. Returns the number of junctions written.
+
+    GT: the sample carries the junction, ``0/1`` (its zygosity is not
+    estimated), ``1`` where it has one copy (``ploidy``: the store's contig ->
+    copies; a man's chrX outside the PARs and his chrY). Before 3.0, ``./.``,
+    which tools read as no call."""
     header = make_header(contigs, sample, command)
     for name, desc in BND_FILTERS:
         header.filters.add(name, None, None, desc)
@@ -322,7 +389,7 @@ def write_bnd_vcf(bnds: list, contigs: list[Contig], sample: str, path: str | Pa
         ends = ((b.contig_a, b.pos_a, b.side_a, b.sr_a), (b.contig_b, b.pos_b, b.side_b, b.sr_b))
         for k, ((c, p, sd, sr), (mc, mp, msd, _)) in enumerate((ends, ends[::-1]), 1):
             pos1 = breakend_pos(p, sd)
-            base = ref.fetch(c, pos1 - 1, pos1).upper() or "N"
+            base = ref_base(ref, c, pos1)
             recs.append((order.get(c, 1_000_000), pos1, c, base,
                          breakend_alt(base, sd, mc, breakend_pos(mp, msd), msd),
                          f"svengers_BND_{i}_{k}", f"svengers_BND_{i}_{3 - k}", f"svengers_BND_{i}",
@@ -339,7 +406,7 @@ def write_bnd_vcf(bnds: list, contigs: list[Contig], sample: str, path: str | Pa
             rec.info["KIND"] = b.kind
             rec.filter.add(bnd_filter(b, noisy, noisy_tra))
             fmt = rec.samples[sample]
-            fmt["GT"] = (None, None)
+            fmt["GT"] = written_gt((0, 1), region_copies(ploidy or {}, c, pos1 - 1, pos1))
             fmt["PE"] = b.pe
             fmt["SR"] = sr
             out.write(rec)

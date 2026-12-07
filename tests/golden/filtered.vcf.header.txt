@@ -24,11 +24,11 @@
 ##FORMAT=<ID=RR,Number=1,Type=Integer,Description="Reference reads spanning the two breakpoints (store ref/span)">
 ##FORMAT=<ID=SQ,Number=1,Type=Float,Description="Calibrated variant quality from the SVengers filter (phred)">
 ##FORMAT=<ID=SR,Number=1,Type=Integer,Description="Supporting split/clipped reads">
-##INFO=<ID=CIEND,Number=2,Type=Integer,Description="Confidence interval around END">
-##INFO=<ID=CIPOS,Number=2,Type=Integer,Description="Confidence interval around POS">
+##INFO=<ID=CIEND,Number=2,Type=Integer,Description="Confidence interval around END (as CIPOS)">
+##INFO=<ID=CIPOS,Number=2,Type=Integer,Description="Confidence interval around POS (imprecise calls; precise ones: the micro-homology the junction can slide over)">
 ##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the variant">
 ##INFO=<ID=EXCLUDE_OVL,Number=1,Type=Float,Description="Fraction of call overlapping the exclusion mask">
-##INFO=<ID=HOMLEN,Number=1,Type=Integer,Description="Reference micro-homology length at the junction">
+##INFO=<ID=HOMLEN,Number=.,Type=Integer,Description="Reference micro-homology length at the junction">
 ##INFO=<ID=IMPRECISE,Number=0,Type=Flag,Description="Breakpoints not base-pair resolved">
 ##INFO=<ID=LCR_OVL,Number=1,Type=Float,Description="Fraction of call overlapping low-complexity/self-chain regions">
 ##INFO=<ID=MASKFRAC,Number=1,Type=Float,Description="Fraction of spanned bins that are masked">
@@ -40,5 +40,5 @@
 ##INFO=<ID=SEGDUP_OVL,Number=1,Type=Float,Description="Fraction of call overlapping segmental duplications">
 ##INFO=<ID=SOURCE,Number=1,Type=String,Description="Evidence source: DEPTH, JUNCTION or BOTH">
 ##INFO=<ID=SQ_OVERRIDE,Number=1,Type=String,Description="Reason the calibrated SQ was overridden (LARGE_DEL_DEPTH: deletion beyond the model's training size range whose chromosome-level depth confirms a copy loss; LARGE_DUP_BAF: large duplication whose heterozygous sites show the allelic imbalance of a copy gain; TERMINAL_DEL_DEPTH: deletion reaching a contig end, with a single breakpoint and so little junction evidence, whose depth shows a clean copy loss; UNIQUE_DEL_DEPTH: depth-only deletion >= 10 kb outside repeats whose depth shows a clean copy loss, in a genome without coverage waves; JUNCTION_DUP_DEPTH: duplication of 300 bp - 100 kb seen by both depth and junction reads, CN >= 3 (below 1 kb: >= 6 everted pairs, outside repeats), in a genome without strong coverage waves; UNIQUE_DUP_DEPTH: duplication >= 10 kb outside repeats whose depth shows a clean copy gain, in a genome without strong coverage waves)">
-##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Signed length of the variant">
+##INFO=<ID=SVLEN,Number=.,Type=Integer,Description="Signed length of the variant">
 ##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">

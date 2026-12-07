@@ -12,7 +12,7 @@ from svengers.extract.store import (
     EvidenceStore,
     EvidenceStoreWriter,
 )
-from svengers.vcfout import sv_record
+from svengers.vcfout import info_one, sv_record
 
 CONTIG, LENGTH = "chrT", 40_000
 A, B = 15_000, 17_000            # inverted segment [A, B)
@@ -164,7 +164,7 @@ def test_vcf_round_trip_and_cohort_nomination(tmp_path):
         recs = [r for r in vf if "PASS" in r.filter.keys()]
     assert len(recs) == 1
     r = recs[0]
-    assert r.info["SVTYPE"] == "INV" and r.pos == A and r.stop == B and r.info["SVLEN"] == B - A
+    assert r.info["SVTYPE"] == "INV" and r.pos == A and r.stop == B and info_one(r, "SVLEN") == B - A
     assert r.samples["S"]["GT"] in ((0, 1), (1, 1))
     got = read_sample_calls(out)
     assert list(got) == [(CONTIG, "INV")] and len(got[(CONTIG, "INV")]) == 1

@@ -361,6 +361,30 @@ def test_breakend_vcf(tmp_path):
     assert list(fold.filter) == ["Subtelomeric"]
 
 
+def test_breakend_genotype_is_a_carrier(tmp_path):
+    """GT was ./., which tools read as no call: 0/1 now (zygosity not
+    estimated), 1 where the sample has one copy (a man's chrY); an IUPAC base
+    is written N."""
+    import pysam
+
+    from svengers.reference import Contig
+    from svengers.vcfout import write_bnd_vcf
+
+    fa = tmp_path / "ref.fa"
+    fa.write_text(">chr8\n" + "ACGT" * 500 + "\n>chrY\n" + "R" * 2000 + "\n")
+    pysam.faidx(str(fa))
+    contigs = [Contig("chr8", 2000, "autosome"), Contig("chrY", 2000, "Y")]
+    bnds = [Bnd("S", "chr8", 1_000, "R", "chrY", 500, "L", 16, 5, 6, 60.0)]
+    for ploidy, y_gt in ((None, (0, 1)), ({"chrX": 1, "chrY": 1}, (1,))):
+        out = tmp_path / "S.bnd.vcf.gz"
+        assert write_bnd_vcf(bnds, contigs, "S", out, fa, ploidy=ploidy) == 1
+        with pysam.VariantFile(str(out)) as v:
+            recs = {r.chrom: r for r in v}
+        assert recs["chr8"].samples["S"]["GT"] == (0, 1)
+        assert recs["chrY"].samples["S"]["GT"] == y_gt
+        assert recs["chrY"].ref == "N" and recs["chrY"].alts == ("]chr8:1000]N",)
+
+
 def test_same_strand_junction_pass_unless_the_genome_is_noisy():
     from svengers.vcfout import BND_NOISY_SAME_STRAND, bnd_filter, noisy_genome
 

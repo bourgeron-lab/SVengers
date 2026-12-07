@@ -189,7 +189,11 @@ and DeepVariant 1.9 sites with `FILTER=PASS`, `QUAL ≥ 30`, `DP ≥ 10`, writte
 tabix-indexed bedgraph `chrom  pos0  pos0+1  vaf`. A second depth track at every MAPQ,
 `mosdepth -n -m -x -Q 0 --by 1000` (`<ID>.by1000.q0.bedgraph.gz`), goes to
 `--depth-allmq-bedgraph` and becomes the store's `depth_allmq`; without it the scan counts
-all-MAPQ read starts per 1 kb bin instead.
+all-MAPQ read starts per 1 kb bin instead. mosdepth writes a row for every contig of the
+alignment header, so a depth bedgraph with no row for a contig being called is of another
+reference or truncated, and stops the run (before 3.0 it was read as zero depth: a missing
+chrX made a whole-chromosome loss and a male karyotype); `--contig` restricts the contigs
+called.
 
 The `QUAL ≥ 30` of that track is a mistake for BAF: DeepVariant 1.9 gives many true
 heterozygotes a lower QUAL. On chr20, an ordinary 39× genome keeps 44k of its 56k PASS
@@ -224,7 +228,8 @@ manifest and a 6-column pedigree.
    `sample_id  cram  batch  sex  depth_bedgraph  vaf_bedgraph` (the last two may be empty).
    `svengers manifest discover` builds one by walking a samples directory, but only knows
    the GHFC layout (`--layout ghfc`); elsewhere write it yourself and check it with
-   `svengers manifest validate`.
+   `svengers manifest validate`. A `sample_id` given twice stops the workflow before any
+   job (it ran twice and published over itself).
 2. **Pedigree.** `family_id  sample_id  father_id  mother_id  sex  phenotype`, header
    optional, missing parents as `0`, `-9`, `NA`, `.` or empty, sex `1`/`2`/`0` (`1.0`/`2.0`,
    `M`/`F` and `male`/`female` are accepted, here and in the manifest). A parent that is the
@@ -842,7 +847,9 @@ its own; the site's `SVLEN` is the members' median length. The output is a sites
 `NSAMPLES`, `SPREAD`, `PRECISE_FRAC`, `JUNC_FRAC`, `FORCED_FRAC` (members whose genotype
 `filter` forced to non-reference, `INFO/NONREF_GT`), `SQMAX`, `SQMEAN`, and beside it
 `sites.members.tsv.gz` (`site_id`, `sample`: the samples whose passing call nominated
-each site).
+each site). `REF` is the reference base at `POS`, read from `--fasta` (`N` before 3.0); calls
+on a contig absent from that reference's index stop the merge (VCFs called on another
+reference).
 
 ### 4. Re-genotyping (`svengers genotype`)
 
@@ -863,7 +870,7 @@ sites from the left clips within 10 bp of the site, the largest right-clip pileu
 ### 5. Cohort metrics (`svengers cohort-filter`)
 
 The per-sample tables are assembled into a multi-sample VCF (`GT:GQ:CN:RD:PE:SR:RQ`, and `FT`,
-below) with `AC`, `AN`, `AF`, `NS`, `NCARRIER`, `CARRIER_FRAC`, `HWE_P`, `GTR_DISC`, `CN_DISC`, and
+below; two tables of one sample stop it, where the second replaced the first before 3.0) with `AC`, `AN`, `AF`, `NS`, `NCARRIER`, `CARRIER_FRAC`, `HWE_P`, `GTR_DISC`, `CN_DISC`, and
 six site filters, plus two from the trios with a `--pedigree`:
 
 | FILTER | rule (defaults) |
@@ -1656,7 +1663,8 @@ families/<FID>/<FID>.vcf.gz, mendel.tsv   family workspace
 reports/timeline.html, report.html, trace.txt   Nextflow execution reports
 ```
 
-**Per-sample VCF** (VCF 4.3, symbolic `<DEL>` / `<DUP>`, and `<INV>` from `filter`): `INFO` `SVTYPE`, `END`,
+**Per-sample VCF** (VCF 4.3, symbolic `<DEL>` / `<DUP>`, and `<INV>` from `filter`; `REF` the
+reference base at `POS`, `N` on an IUPAC code): `INFO` `SVTYPE`, `END`,
 `SVLEN`, `CIPOS`, `CIEND`, `SOURCE` (`DEPTH`, `JUNCTION`, `BOTH`, `INSERT`), `NBINS`,
 `MASKFRAC`, `IMPRECISE`, `HOMLEN`; `FORMAT` `GT`, `GQ`, `CN`, `CNQ`, `RD` (mean copy
 ratio), `PE`, `SR`, `CG` (CIGAR reads), `IZ` / `IP` (insert shift), `BAFN`, `BAFDEV`.
@@ -1665,7 +1673,13 @@ ratio), `PE`, `SR`, `CG` (CIGAR reads), `IZ` / `IP` (insert shift), `BAFN`, `BAF
 `INFO` `INV_SR_J1`, `INV_SR_J2` (verified clips of each junction), `INV_PE_J1`,
 `INV_PE_J2` (same-strand pairs), `INV_MAPQ`, `INV_ALT_SR`, `INV_HOM_RATIO` (genotype
 evidence), `INV_ONEJUNCTION`, `IMPRECISE` / `CIPOS` / `CIEND`, and `FORMAT` `GT`, `GQ`; POS
-is the base before the first inverted one, END the last inverted base.
+is the base before the first inverted one, END the last inverted base. `SVLEN` and `HOMLEN`
+are `Number=.`, as the VCF 4.3 specification declares them (`Number=1` before 3.0). `CIPOS` /
+`CIEND` are the interval of an imprecise call and, on a precise junction with
+micro-homology, the bases the junction can slide over: `(-b, f)` with `b` and `f` the
+homology to the left and to the right of the placed junction, `HOMLEN` = `b + f` (the
+junction is placed where the split reads put it, not left-aligned as Manta and DELLY do);
+a precise call without homology has neither.
 
 **Genotype table** (`genotype`): `site_id contig start end svtype sample gt gq cn cnq rd pe
 sr cig baf_n baf_dev own rq`.
@@ -1690,7 +1704,9 @@ starts there, a clip on the left has its first aligned base there); `side` `R` w
 sequence left of `pos` is joined, `L` when the sequence right of it, `?` without split
 reads; `kind` `TRA`, `INV` or `FOLD`. **Junction VCF** (`<S>.bnd.vcf.gz`): the junctions
 with split reads at both ends as breakend pairs (`SVTYPE=BND`, `MATEID`, `EVENT`, `KIND`;
-`FORMAT` `GT` (missing), `PE`, `SR`); `FILTER` `PASS` (≥ 12 pairs), `LowSupport`,
+`FORMAT` `GT` `0/1`, `1` on a one-copy contig (chrX, chrY of an XY genome; zygosity is
+not estimated, and before 3.0 it was missing), `PE`, `SR`; `REF` `N` on an IUPAC code);
+`FILTER` `PASS` (≥ 12 pairs), `LowSupport`,
 `NoisyGenome` (same-strand junctions of a genome with more than 500; inter-chromosomal ones
 of a genome with more than 100 PASS-level ones), `Common` (common
 inversions, ~60-70 per genome; ~110-140 in the TSV, ends without split reads included),

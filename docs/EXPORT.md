@@ -153,7 +153,7 @@ Member columns:
 | `own_call_id`, `own_filter` | string | the own call's VCF id and FILTER |
 | `own_start`, `own_end` | int | its bounds, 1-based inclusive |
 | `source`, `precise` | string, bool | `SRC_`, `PRECISE_` |
-| `cipos`, `ciend` | list of int | its CIPOS / CIEND |
+| `cipos`, `ciend` | list of int | its CIPOS / CIEND: an imprecise call's interval, or (from 3.0) the micro-homology a precise junction can slide over; null on a precise call without one |
 | `sq`, `own_gq` | float, int | its SQ and GQ |
 | `pe`, `sr`, `cg` | int | discordant pairs, split/clipped reads, reads with the event as a CIGAR deletion |
 | `rd`, `cnq` | float | mean copy ratio over the call, copy-number posterior |

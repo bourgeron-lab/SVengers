@@ -22,13 +22,17 @@ def read_depth_bedgraph(
     """Load a dense fixed-bin bedgraph into a float32 array of n_bins.
 
     Rows must be aligned on ``bin_size`` boundaries (multi-bin rows are
-    broadcast). Missing bins stay 0.
+    broadcast). Missing bins stay 0. A contig with no row at all is an error:
+    mosdepth writes every contig of the alignment header, zeros included, so
+    the bedgraph is of another reference or truncated (read as zero depth, a
+    missing chrX made a whole-chromosome loss and a male karyotype).
     """
     depth = np.zeros(n_bins, dtype=np.float32)
     with pysam.TabixFile(path) as tbx:
         if contig not in tbx.contigs:
-            logger.warning("%s: contig %s absent from bedgraph", path, contig)
-            return depth
+            raise ValueError(
+                f"{path}: no row for contig {contig} (bedgraph of another reference, or "
+                "truncated?); `svengers call --contig` restricts the contigs called")
         for row in tbx.fetch(contig, parser=pysam.asTuple()):
             start, end, value = int(row[1]), int(row[2]), float(row[3])
             b0 = start // bin_size

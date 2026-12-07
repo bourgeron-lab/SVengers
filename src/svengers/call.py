@@ -634,7 +634,7 @@ def run_call(
 
     vcf_path = out_dir / f"{sample}{RAW_CALLS_SUFFIXES[0]}"
     write_vcf(calls, [by_name[n] for n in call_names], sample, vcf_path, command,
-              karyotype=karyo["karyotype"] if karyo else None, aneuploidies=aneu)
+              karyotype=karyo["karyotype"] if karyo else None, aneuploidies=aneu, fasta=fasta)
     logger.info("%s: %d calls -> %s", sample, len(calls), vcf_path)
     # the last step: the store and the VCF are both written
     writer.set_meta(complete=True)
