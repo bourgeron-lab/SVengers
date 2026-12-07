@@ -203,15 +203,24 @@ class StoreGenotyper:
                 & (pos2 >= end - w) & (pos2 <= end + w)
             )
             n_pe = int(sel.sum())
+        # the clip sides of the junction, as make_junctions takes them: a
+        # deletion's reads are clipped on the right at its start and on the left
+        # at its end; a tandem duplication joins its end back to its start, so
+        # its reads are clipped on the left at the start and on the right at the
+        # end (before 3.0 the deletion's sides were counted at every site:
+        # duplication carriers that did not nominate a site read SR ~ 0)
+        start_side, end_side = (
+            (SR_LEFT_CLIP, SR_RIGHT_CLIP) if svtype == "DUP" else (SR_RIGHT_CLIP, SR_LEFT_CLIP)
+        )
         n_sr = 0
         lo = int(np.searchsorted(j["sr_pos"], max(start - _SR_TOL, 0), side="left"))
         hi = int(np.searchsorted(j["sr_pos"], start + _SR_TOL, side="right"))
         if hi > lo:
-            n_sr += int((j["sr_side"][lo:hi] == SR_RIGHT_CLIP).sum())
+            n_sr += int((j["sr_side"][lo:hi] == start_side).sum())
         lo = int(np.searchsorted(j["sr_pos"], max(end - _SR_TOL, 0), side="left"))
         hi = int(np.searchsorted(j["sr_pos"], end + _SR_TOL, side="right"))
         if hi > lo:
-            n_sr += int((j["sr_side"][lo:hi] == SR_LEFT_CLIP).sum())
+            n_sr += int((j["sr_side"][lo:hi] == end_side).sum())
         n_cig = 0
         if svtype == "DEL":
             lo = int(np.searchsorted(j["cig_pos"], max(start - _SR_TOL, 0), side="left"))

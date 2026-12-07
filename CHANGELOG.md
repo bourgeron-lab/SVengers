@@ -477,6 +477,30 @@ now uploads `dist/svengers-*` only.
     VCFs do).
     Tests: `tests/test_vcfout.py`, `tests/test_bnd.py`, `tests/test_resolve.py`,
     `tests/test_gtable.py`, `tests/test_parallel.py`, `tests/test_depth.py`.
+- **Duplication sites re-genotyped from their own junction reads** (W3b, review C5).
+  `genotype` counted, at every site, the split reads clipped on a deletion's sides (on the
+  right at the start, on the left at the end). A tandem duplication joins its end back to
+  its start, so its junction reads are clipped the other way round, the sides `call`
+  (`make_junctions`) has taken since 2.8: a carrier whose own call did not nominate a
+  duplication site read only stray clips there, small duplications lost carriers and the
+  children of carrier parents looked de novo. The sides now follow the type. Deletion,
+  inversion and insertion sites do not change (identical cohort records and trio rows).
+  The junction rates and the reference channel were fitted on deletions only, so nothing
+  is refitted.
+  - Validation on dataset_paper without its five junction-dense outlier genomes and 116
+    older genomes (2,549 genomes, 604 trios), against dev/3.0 on the same genomes. At the
+    13,166 duplication sites that PASS in both: heterozygous genotypes +27 % below 1 kb
+    (377,036 → 478,266) and +10 % at 1-5 kb, the homozygote share slightly lower, sites
+    failing HWE 144 → 137; child carrier rows +21 % (125,399 → 152,272), and below 1 kb the
+    heterozygous children with a carrier parent 56,256 → 75,375 against 35,643 → 41,932
+    without one: violation rate 0.337 → 0.322 (below 1 kb 0.394 → 0.364).
+  - PASS duplication sites 14,917 → 14,041: the 1,751 that leave PASS (mostly
+    `CohortArtifact`) had a violation rate of 0.47, the 875 that enter one of 0.32; PASS
+    violation rate 0.403 → 0.321. The 6.7 million duplication genotypes going from 0/1 to
+    1/1 are at failing sites (clip clusters most genomes carry).
+  - Cohort gate OK: strict de novo duplications 611 → 587 (below 1 kb 7 → 1, 1-10 kb 37 →
+    28), confirmed de novo duplications 33 unchanged, MVR median 0.0232 → 0.0229,
+    transmission median 0.817 → 0.818. Test: `tests/test_regenotype.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

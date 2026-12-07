@@ -119,3 +119,37 @@ def test_cohort_genotyper_reads_a_mans_par_at_two_copies(tmp_path):
     assert gt(1_000_000, 1_100_000) == "0/1"
     assert gt(2_000_000, 2_100_000) == "0/0"
     assert gt(3_200_000, 3_300_000) == "1/1"                # haploid, written 1/1
+
+
+def test_cohort_genotyper_counts_a_duplications_own_clip_sides(tmp_path):
+    """A tandem duplication joins its end back to its start: its reads are
+    clipped on the left at the start and on the right at the end, the sides
+    make_junctions takes. The cohort genotyper counted the deletion's sides at
+    every site, so a carrier with split reads only (no pair: a small DUP) read
+    SR 0 (review C5)."""
+    from svengers.cohort.genotyper import StoreGenotyper
+    from svengers.config import Config
+    from svengers.extract.store import SR_LEFT_CLIP, SR_RIGHT_CLIP, EvidenceStore
+
+    start, end = 500_000, 500_400              # a 400 bp tandem duplication
+    path = tmp_path / "D.evidence.zarr"
+    w = EvidenceStoreWriter(path, sample="D", reference_id="x", bin_size=1000)
+    w.set_meta(mean_depth=30.0, coverage=30.0, ploidy={"chr1": 2})
+    depth = np.full(2000, 30.0, np.float32)
+    w.write_depth("chr1", depth, depth, np.zeros(2000, bool))
+    w.write_pe("chr1", np.array([], np.int64), np.array([], np.int64), np.array([], np.int64),
+               np.array([], np.uint8), np.array([], np.uint8))
+    n, stray = 8, 2                             # the junction's clips, and the other sides
+    pos = [start] * n + [end] * n + [start] * stray + [end] * stray
+    side = ([SR_LEFT_CLIP] * n + [SR_RIGHT_CLIP] * n
+            + [SR_RIGHT_CLIP] * stray + [SR_LEFT_CLIP] * stray)
+    w.write_sr("chr1", np.array(pos, np.int64), np.array(side, np.uint8),
+               np.full(len(pos), 60), np.full(len(pos), 30))
+    w.write_cig("chr1", np.array([], np.uint32), np.array([], np.uint32))
+    gtr = StoreGenotyper(EvidenceStore(path), Config())
+
+    dup = gtr.genotype_site("s", "chr1", start, end, "DUP")
+    assert dup["sr"] == 2 * n                  # was 2 * stray: the deletion's sides
+    assert dup["gt"] == "0/1"
+    # a deletion at the same breakpoints still counts its own sides
+    assert gtr.genotype_site("s", "chr1", start, end, "DEL")["sr"] == 2 * stray
