@@ -159,8 +159,10 @@ def _junction_source(path: str, lengths: dict[str, int]) -> tuple[EvidenceStore,
     if not any(src.has_contig(n) and src.has_junction_evidence(n) for n in lengths):
         raise ValueError(f"{path}: no junction evidence (store built without a CRAM scan)")
     m = src.meta
+    # the read length of the source's scan (schema 0.8); 150 for older stores
     insert = InsertModel(mu=float(m["insert_mu"]), sigma=float(m["insert_sigma"]),
-                         n_pairs=int(m.get("insert_n_pairs", 0)))
+                         n_pairs=int(m.get("insert_n_pairs", 0)),
+                         read_length=src.read_length or 150.0)
     return src, insert
 
 
@@ -518,6 +520,16 @@ def run_call(
         logger.warning("%s: junction-dense library, %.0f clips per Mb per 1x coverage "
                        "(>= %.0f; dataset_paper median 138): ~30 GB of memory", sample, rate,
                        CLIP_RATE_WARN)
+    # deletion-like pairs count beyond a per-library fragment bound (del_pair_bound),
+    # kept with the evidence: the cohort genotyper counts the same pairs
+    pe_bound = None
+    if run_store is not None and insert.n_pairs:
+        from .breakpoints.cluster import store_del_pair_bound
+
+        pe_bound = round(store_del_pair_bound(run_store, insert, config.breakpoint), 1)
+        writer.set_meta(pe_del_bound=pe_bound)
+        logger.info("%s: deletion-like pairs counted beyond a %.0f bp fragment (mu + %.2f sigma)",
+                    sample, pe_bound, (pe_bound - insert.mu) / insert.sigma if insert.sigma else 0.0)
     genotyper = Genotyper(config.genotype, config.segment.max_cn)
     slider = Slider(fasta) if config.genotype.ref_channel else None
     # hidden split reads: clip realignment dominates the time once the CRAM
@@ -567,7 +579,7 @@ def run_call(
             from .breakpoints.resolve import merge_junction_sets
 
             ev = contig_evidence(run_store, name, lengths[name])
-            junctions = make_junctions(ev.pe, ev.sr, insert, config.breakpoint)
+            junctions = make_junctions(ev.pe, ev.sr, insert, config.breakpoint, min_fragment=pe_bound)
             cig_junctions = cluster_cigar_dels(ev.cig, config.breakpoint)
             junctions = merge_junction_sets(junctions, cig_junctions)
             logger.info(

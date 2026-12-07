@@ -40,3 +40,19 @@ def test_deletion_takes_right_clips_at_start_and_left_clips_at_end():
     j = [x for x in make_junctions(_pe(pairs, PE_DEL), _sr(clips), INSERT, BreakpointConfig()) if x.svtype == "DEL"]
     assert len(j) == 1
     assert (j[0].start, j[0].end) == (S, E) and j[0].pe == 8 and j[0].sr == 11
+
+
+def test_deletion_end_window_follows_the_read_length():
+    """The right breakpoint is searched up to one read length past the first reverse read
+    (pos2_lo + read length), the read length of the sample's scan: 150 was hard-coded
+    whatever the reads (plan 2.6b). A left-clip pileup 130 bp past pos2_lo is in reach
+    of 150 bp reads, not of 100 bp reads."""
+    S, E = 100_000, 102_000
+    pairs = [(S - 300 + 10 * k, E + 10 * k) for k in range(8)]
+    clips = [(S, SR_RIGHT_CLIP)] * 5 + [(E + 130, SR_LEFT_CLIP)] * 6
+    for rl, precise in ((150.0, True), (100.0, False)):
+        insert = InsertModel(mu=342.0, sigma=74.0, n_pairs=1_000_000, read_length=rl)
+        j = [x for x in make_junctions(_pe(pairs, PE_DEL), _sr(clips), insert, BreakpointConfig())
+             if x.svtype == "DEL"]
+        assert len(j) == 1 and j[0].precise is precise
+        assert (j[0].end == E + 130) is precise

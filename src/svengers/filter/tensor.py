@@ -43,6 +43,7 @@ from pathlib import Path
 import numpy as np
 import pysam
 
+from ..breakpoints.cluster import keep_del_pairs
 from ..extract.store import PE_DEL, PE_DUP, SR_LEFT_CLIP, SR_RIGHT_CLIP, EvidenceStore
 from ..vcfout import span, spec_coords
 
@@ -122,7 +123,10 @@ class _ContigTracks:
         self.het_dev = np.abs(vaf[het] - 0.5)
 
         scale = SCALE_DEPTH / max(mean_depth, 1.0)
-        pe = store.pe(contig, 0, 1 << 31)
+        # the deletion-like pairs `call` counted (store attribute pe_del_bound; all on older stores)
+        bound = store.meta.get("pe_del_bound")
+        pe = keep_del_pairs(store.pe(contig, 0, 1 << 31), float(bound) if bound is not None else None,
+                            store.read_length or 150.0)
         keep = np.asarray(pe["mapq"]) >= MIN_MAPQ
         orient = np.asarray(pe["orient"])
         pos1, pos2 = np.asarray(pe["pos1"], np.int64), np.asarray(pe["pos2"], np.int64)

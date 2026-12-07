@@ -16,6 +16,7 @@
  "karyotype": null,
  "karyotype_note": null,
  "mean_depth": 30,
+ "pe_del_bound": 559.1,
  "ploidy": {
   "chr1": 2,
   "chr2": 2,
@@ -56,12 +57,12 @@ chr1/ins/sum	(9000,)	float32	579954eed66e75e0
 chr1/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
 chr1/oea/pos	(0,)	uint32	e3b0c44298fc1c14
 chr1/oea/strand	(0,)	uint8	e3b0c44298fc1c14
-chr1/pe/mapq	(15,)	uint8	5ac0a8c0584f0598
-chr1/pe/mate_tid	(15,)	int32	5dcc1b5872dd9ff1
-chr1/pe/orient	(15,)	uint8	5322fecfc92a5e32
-chr1/pe/pos1	(15,)	uint32	48274b3e3fd60f01
-chr1/pe/pos2	(15,)	uint32	058b28fc87925f63
-chr1/pe/strand	(15,)	uint8	1be5fbb3d42d607a
+chr1/pe/mapq	(17,)	uint8	25cdb013c422dbc4
+chr1/pe/mate_tid	(17,)	int32	1751ac12e70e15b4
+chr1/pe/orient	(17,)	uint8	0a88111852095cae
+chr1/pe/pos1	(17,)	uint32	627fadf4a5b824b8
+chr1/pe/pos2	(17,)	uint32	e79e76d34c7cf55d
+chr1/pe/strand	(17,)	uint8	37943e0ad44f8c18
 chr1/ref/gap	(9000,)	uint8	66ab248e79ec41a7
 chr1/ref/span	(36000,)	uint8	beb1fb828c4fbeb1
 chr1/sr/cliplen	(15,)	uint16	f3d8fb646cc3263b
@@ -90,12 +91,12 @@ chr2/ins/sum	(7000,)	float32	38a827e22910464d
 chr2/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
 chr2/oea/pos	(0,)	uint32	e3b0c44298fc1c14
 chr2/oea/strand	(0,)	uint8	e3b0c44298fc1c14
-chr2/pe/mapq	(13,)	uint8	ad7a0324ee7cf9c9
-chr2/pe/mate_tid	(13,)	int32	c9d6b71ddb12ea95
-chr2/pe/orient	(13,)	uint8	fc1df255dfe9a3d6
-chr2/pe/pos1	(13,)	uint32	0694468855ec0ddf
-chr2/pe/pos2	(13,)	uint32	b83cd31c41940ea2
-chr2/pe/strand	(13,)	uint8	fc1df255dfe9a3d6
+chr2/pe/mapq	(16,)	uint8	8ab75b43137c36fa
+chr2/pe/mate_tid	(16,)	int32	98f790ee3951f22e
+chr2/pe/orient	(16,)	uint8	6b4821842bc455ab
+chr2/pe/pos1	(16,)	uint32	cfd808824e5a67bc
+chr2/pe/pos2	(16,)	uint32	1a2bf8b09a4be011
+chr2/pe/strand	(16,)	uint8	cc4b671a3b7a0477
 chr2/ref/gap	(7000,)	uint8	fa5547d99dbbab7a
 chr2/ref/span	(28000,)	uint8	0ca0c00a5be76692
 chr2/sr/cliplen	(25,)	uint16	0e6eb3de9b494b0d
@@ -124,12 +125,12 @@ chrX/ins/sum	(34000,)	float32	cff49bbdea5dc4ee
 chrX/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
 chrX/oea/pos	(0,)	uint32	e3b0c44298fc1c14
 chrX/oea/strand	(0,)	uint8	e3b0c44298fc1c14
-chrX/pe/mapq	(13,)	uint8	ad7a0324ee7cf9c9
-chrX/pe/mate_tid	(13,)	int32	1dec46180be89691
-chrX/pe/orient	(13,)	uint8	dd46c3eebb1884ff
-chrX/pe/pos1	(13,)	uint32	91c6bfed6bcfd3c4
-chrX/pe/pos2	(13,)	uint32	34e2f0f79c8d7c61
-chrX/pe/strand	(13,)	uint8	e7ff1ec37dc902f0
+chrX/pe/mapq	(14,)	uint8	a6cbaac20615c454
+chrX/pe/mate_tid	(14,)	int32	e195800d22221858
+chrX/pe/orient	(14,)	uint8	e7ecebbc590bc88b
+chrX/pe/pos1	(14,)	uint32	7fa9a119af184102
+chrX/pe/pos2	(14,)	uint32	49188da014805dd7
+chrX/pe/strand	(14,)	uint8	d50092a741bb9402
 chrX/ref/gap	(34000,)	uint8	19bec378607c0746
 chrX/ref/span	(136000,)	uint8	db8ca5a85a08c5a6
 chrX/sr/cliplen	(10,)	uint16	691360c94af0e27c

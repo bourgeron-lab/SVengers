@@ -20,6 +20,54 @@ logger = logging.getLogger(__name__)
 
 DUP_TOL = 20        # bp a tandem-DUP breakpoint may lie inside its outermost everted read (make_junctions)
 DUP_MIN_SPAN = 20   # everted pairs closer than this are read-through artefacts, not duplication evidence
+TAIL_Z = 8.0        # fragments up to mu + TAIL_Z sigma: the insert tail del_pair_bound weighs (longer: deletions)
+# contigs left out of the stray-pair density: one copy or none in many genomes
+_NOT_AUTOSOMES = frozenset({"chrX", "chrY", "chrM", "X", "Y", "M", "MT"})
+
+
+def del_pair_bound(fragments: np.ndarray, genome_bp: int, insert: InsertModel,
+                   config: BreakpointConfig) -> float:
+    """The fragment length a deletion-like pair must exceed to count (breakpoint.pe_del_min_z,
+    pe_del_stray_per_gap): mu + pe_del_min_z sigma, raised until at most pe_del_stray_per_gap
+    tail pairs are left per PE cluster gap (mu + 3 sigma, as in cluster_pe) over `genome_bp`.
+    ``fragments``: the deletion-like pairs' fragments (start-to-start span + read length) of
+    those `genome_bp`; only those up to mu + TAIL_Z sigma are weighed (the insert tail, and the
+    pairs of the smaller deletions, which make the bound a little stricter)."""
+    mu, sigma = float(insert.mu), float(insert.sigma)
+    floor = mu + config.pe_del_min_z * sigma
+    if config.pe_del_stray_per_gap <= 0 or sigma <= 0 or genome_bp <= 0:
+        return floor
+    tail = np.sort(fragments[(fragments > floor) & (fragments <= mu + TAIL_Z * sigma)])
+    allowed = int(config.pe_del_stray_per_gap * genome_bp / (mu + 3 * sigma))
+    if len(tail) <= allowed:
+        return floor
+    return float(tail[len(tail) - allowed - 1])   # at most `allowed` fragments exceed it
+
+
+def store_del_pair_bound(store, insert: InsertModel, config: BreakpointConfig) -> float:
+    """del_pair_bound over a store's autosomes (contig lengths from the depth bins)."""
+    rl = float(store.read_length or insert.read_length or 150.0)
+    frags, genome_bp = [], 0
+    for contig in store.contigs:
+        if contig in _NOT_AUTOSOMES or not store.has_junction_evidence(contig):
+            continue
+        pe = store.pe(contig, 0, 2**62)
+        m = np.asarray(pe["orient"]) == PE_DEL
+        frags.append(np.asarray(pe["pos2"], np.int64)[m] - np.asarray(pe["pos1"], np.int64)[m] + rl)
+        genome_bp += int(store.root[contig]["depth_raw"].shape[0]) * store.bin_size
+    fragments = np.concatenate(frags) if frags else np.zeros(0, np.int64)
+    return del_pair_bound(fragments.astype(np.float64), genome_bp, insert, config)
+
+
+def keep_del_pairs(pe: dict[str, np.ndarray], bound: float | None, read_length: float) -> dict[str, np.ndarray]:
+    """`pe` without the deletion-like pairs whose fragment (span + read length) is at most `bound`."""
+    if bound is None or not len(pe["orient"]):
+        return pe
+    span = np.asarray(pe["pos2"], np.int64) - np.asarray(pe["pos1"], np.int64)
+    drop = (np.asarray(pe["orient"]) == PE_DEL) & (span + read_length <= bound)
+    if not drop.any():
+        return pe
+    return {k: v[~drop] for k, v in pe.items()}
 
 
 @dataclass
@@ -288,8 +336,12 @@ def make_junctions(
     sr: dict[str, np.ndarray],
     insert: InsertModel,
     config: BreakpointConfig,
+    min_fragment: float | None = None,
 ) -> list[Junction]:
     """Combine PE clusters and SR pileups into DEL/DUP junction candidates.
+
+    ``min_fragment``: deletion-like pairs count only beyond this fragment length
+    (span + read length; the store's pe_del_bound, see del_pair_bound). None: all.
 
     Geometry (leftmost read recorded, FR library):
     - DEL: +/- pair with stretched insert. Left breakpoint lies right of the
@@ -314,6 +366,7 @@ def make_junctions(
     junctions: list[Junction] = []
     mu = int(insert.mu) or 500
     rl = int(insert.read_length) if getattr(insert, "read_length", 0) else 150
+    pe = keep_del_pairs(pe, min_fragment, rl)
     span = pe["pos2"].astype(np.int64) - pe["pos1"].astype(np.int64)
     pe_dup = {k: v[(pe["orient"] != PE_DUP) | (span >= DUP_MIN_SPAN)] for k, v in pe.items()}
 
@@ -321,7 +374,7 @@ def make_junctions(
         for cl in cluster_pe(pe if orient == PE_DEL else pe_dup, insert, config, orient):
             if orient == PE_DEL:
                 start_lo, start_hi = cl.pos1_hi, cl.pos1_hi + mu
-                end_lo, end_hi = max(cl.pos2_lo - mu, 0), cl.pos2_lo + 150
+                end_lo, end_hi = max(cl.pos2_lo - mu, 0), cl.pos2_lo + rl
                 start_side, end_side = SR_RIGHT_CLIP, SR_LEFT_CLIP
             else:
                 start_lo, start_hi = max(cl.pos1_lo - mu, 0), cl.pos1_lo + DUP_TOL

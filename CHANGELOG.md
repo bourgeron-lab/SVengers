@@ -514,6 +514,46 @@ now uploads `dist/svengers-*` only.
   and PASS gains 3 and 1 calls (deletions at CN 0, one `UNIQUE_DEL_DEPTH` rescue each)
   of about 11,000. No CNQ of 0.0 occurs; 39-40 calls per genome have a BAFDEV of 0.0.
   Test: `tests/test_hard_filters.py`.
+- **Deletion pairs on the fragment length; insert model sampled across the genome** (W3b
+  review C6, plan item 2.6b; changes the stored pairs: stores are re-scanned).
+  - `scan` classed a forward-reverse pair as deletion-like when its start-to-start span
+    exceeded μ + 4σ of an insert model fitted on `TLEN`. The span is shorter than `TLEN`
+    by the mate's aligned length, so a pair counted only once its fragment was about one
+    read length too long, and deletions of ~250-400 bp lost their pairs. The test now
+    reads `|TLEN|` (the span when `TLEN` is 0), in both scan engines.
+  - The store keeps every such pair; the caller and the cohort genotyper count those whose
+    fragment (span + read length) exceeds a bound set per library, from the store's own
+    pairs: μ + `breakpoint.pe_del_min_z` (4) σ, raised until the insert tail's strays
+    average at most `breakpoint.pe_del_stray_per_gap` per pair-cluster window (μ + 3σ).
+    `call` writes it to the store (attribute `pe_del_bound`); the genotyper reads it, or
+    computes it the same way on an older store. At 4σ, HG002's wide library (σ 168, against
+    61-110 in dataset_paper and PMS) kept 0.40 strays per window, and random triplets of them
+    made 870 pair-only deletions of 50-330 bp that the filter passed (precision 0.88 → 0.73).
+    With `pe_del_stray_per_gap` 0.04 the bound is μ + 5.1σ on HG002, μ + 4.1-4.4σ on the
+    Platinum genomes and μ + 4.4-4.5σ on two dataset_paper genomes (0.02 and 0.08 tried:
+    μ + 4.5-5.4σ and 4.0-4.8σ).
+  - The insert model took the first million proper pairs of the file, the first ~10 Mb of
+    chr1 (a GC-rich telomeric arm). It now samples `extract.insert_fit_windows` (200)
+    windows evenly spaced over the genome (chrY and chrM left out), at most
+    `insert_fit_pairs / insert_fit_windows` pairs from each.
+  - A re-call from a store (`--evidence-store`) reads the read length the scan stored
+    (schema 0.8) instead of 150, and so do the inversion genotypes (`call` and the cohort
+    genotyper); the deletion end window of `make_junctions` reaches one read length past
+    the first reverse read, where 150 was hard-coded. Nothing changes for 150 bp reads.
+  - Against dev/3.0 (v15 model; benchmark tags `rs0` → `rs2s04`): Platinum TP 25,112 →
+    25,256, FP 24,405 → 24,580 (four genomes), deletion recall 0.424 → 0.428, precision
+    0.707 → 0.703, F1 0.530 → 0.532, genotype concordance unchanged (0.670-0.680); HG002
+    deletions CRAM path TP 3,604 → 3,603, FP 493 → 477, F1 0.506 → 0.506, cohort fast path
+    TP 3,485 → 3,478, FP 378 → 372, F1 0.497 → 0.497; insertions, duplications and
+    inversions unchanged. Two dataset_paper genomes (36x, 46x) scanned from their CRAM: PASS
+    11,521 → 11,576 and 10,840 → 10,927 (deletions 150-400 bp), old against new PASS calls
+    precision 0.994 / 0.991, recall 0.999. Insert models move by 1-3 bp (μ and σ alike).
+    Deletion carriers of 300 bp-1 kb gain pairs, so 54 and 70 of their ~1,200 PASS
+    genotypes there move from 0/1 to 1/1 (the junction rates were fitted on HG002, whose
+    wide library gains few: plan item 4.1b). Stores: +3-4 MB of pairs per genome.
+  - Golden: 1-3 more deletion pairs per contig in the stores and the store attribute
+    `pe_del_bound`; calls identical. Tests: `tests/test_scan_evidence.py`,
+    `tests/test_insert_model.py`, `tests/test_junctions.py`, `tests/test_pair_bound.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

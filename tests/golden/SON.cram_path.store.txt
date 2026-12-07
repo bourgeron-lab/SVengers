@@ -16,6 +16,7 @@
  "karyotype": null,
  "karyotype_note": null,
  "mean_depth": 20,
+ "pe_del_bound": 560.1,
  "ploidy": {
   "chr1": 2,
   "chr2": 2,
@@ -53,12 +54,12 @@ chr1/ins/sum	(9000,)	float32	c9dbf92d7ea43651
 chr1/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
 chr1/oea/pos	(0,)	uint32	e3b0c44298fc1c14
 chr1/oea/strand	(0,)	uint8	e3b0c44298fc1c14
-chr1/pe/mapq	(48,)	uint8	99c0a79c05cfa0f3
-chr1/pe/mate_tid	(48,)	int32	5d89f056865052bc
-chr1/pe/orient	(48,)	uint8	17b0761f87b081d5
-chr1/pe/pos1	(48,)	uint32	88a94b70f34bd213
-chr1/pe/pos2	(48,)	uint32	be930c2800abe63c
-chr1/pe/strand	(48,)	uint8	96d967361e9407d5
+chr1/pe/mapq	(51,)	uint8	96f5ad3ef3fb1710
+chr1/pe/mate_tid	(51,)	int32	c0c74543cc9dcc7f
+chr1/pe/orient	(51,)	uint8	8e8fe47e4a33b178
+chr1/pe/pos1	(51,)	uint32	ff68b3815202da40
+chr1/pe/pos2	(51,)	uint32	19906b9f3d1eb63a
+chr1/pe/strand	(51,)	uint8	de1e690663e9d3c1
 chr1/ref/gap	(9000,)	uint8	f93efa8a79e92c89
 chr1/ref/span	(36000,)	uint8	9d539fd30f4ca3e2
 chr1/sr/cliplen	(42,)	uint16	d6ea23257ba28636
@@ -84,12 +85,12 @@ chr2/ins/sum	(7000,)	float32	266df8b412f67fd6
 chr2/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
 chr2/oea/pos	(0,)	uint32	e3b0c44298fc1c14
 chr2/oea/strand	(0,)	uint8	e3b0c44298fc1c14
-chr2/pe/mapq	(40,)	uint8	9618992a82254396
-chr2/pe/mate_tid	(40,)	int32	34a6fc67125de2a3
-chr2/pe/orient	(40,)	uint8	3d31acf44ae4dc55
-chr2/pe/pos1	(40,)	uint32	5728c97fdd6f83dc
-chr2/pe/pos2	(40,)	uint32	9900e69623223df6
-chr2/pe/strand	(40,)	uint8	0ba3525ab90bc9b5
+chr2/pe/mapq	(41,)	uint8	92d6ba45a3b4836f
+chr2/pe/mate_tid	(41,)	int32	a08bf543ac02e8d4
+chr2/pe/orient	(41,)	uint8	4494379d6529923c
+chr2/pe/pos1	(41,)	uint32	489c8d1eb51419cf
+chr2/pe/pos2	(41,)	uint32	a818764d3692533e
+chr2/pe/strand	(41,)	uint8	d73c921c6d08cab9
 chr2/ref/gap	(7000,)	uint8	5ce65d77bcdaa34d
 chr2/ref/span	(28000,)	uint8	adf9f9f17ef9e214
 chr2/sr/cliplen	(45,)	uint16	d79e8260a019fe33
