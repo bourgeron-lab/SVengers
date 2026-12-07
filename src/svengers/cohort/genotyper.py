@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import pysam
 
+from ..breakpoints.cluster import keep_del_pairs, store_del_pair_bound
 from ..config import Config
 from ..extract.store import PE_DEL, PE_DUP, SR_LEFT_CLIP, SR_RIGHT_CLIP, EvidenceStore
 from ..genotype.clipverify import ContigReference, count_verified
@@ -75,6 +76,7 @@ class StoreGenotyper:
         insert_mu = float(store.meta.get("insert_mu", 0.0))
         insert_sigma = float(store.meta.get("insert_sigma", 0.0))
         self.pe_window = int(insert_mu + 3 * insert_sigma) if insert_mu else 1000
+        self._pe_bound: float | None = None   # pe_del_bound, read or computed on first use
         self.pair_min_size = (max(int(config.genotype.ref_pair_min_sigma * insert_sigma),
                                   config.genotype.ref_pair_min_bp)
                               if insert_sigma else 2**62)
@@ -137,6 +139,17 @@ class StoreGenotyper:
                 self._has_junctions[contig] = self.store.has_junction_evidence(contig)
         return self._data[contig]
 
+    @property
+    def pe_del_bound(self) -> float | None:
+        """Fragment length a deletion-like pair must exceed to count (`call`'s, from the
+        store; None without an insert model)."""
+        if self._pe_bound is None:
+            bound = self.store.meta.get("pe_del_bound")
+            if bound is None and float(self.store.meta.get("insert_sigma", 0) or 0) > 0:
+                bound = store_del_pair_bound(self.store, self.store.insert_model(), self.config.breakpoint)
+            self._pe_bound = float(bound) if bound is not None else float("-inf")
+        return None if self._pe_bound == float("-inf") else self._pe_bound
+
     def _junction_arrays(self, contig: str) -> dict:
         """Whole-contig PE/SR/CIG arrays, loaded once: per-site ranged zarr
         reads decompress the same chunks over and over (profiled at ~9 sites/s
@@ -145,7 +158,10 @@ class StoreGenotyper:
         self._enter(contig)
         if contig not in self._junc:
             length = 2**62  # whole contig
-            pe = self.store.pe(contig, 0, length)
+            # the deletion-like pairs the call counted: beyond its pe_del_bound (a store
+            # written before 3.0 has none: computed as `call` would)
+            pe = keep_del_pairs(self.store.pe(contig, 0, length), self.pe_del_bound,
+                                self.store.read_length or 150.0)
             sr = self.store.sr(contig, 0, length)
             cig = self.store.cig(contig, 0, length)
             self._junc[contig] = {
@@ -327,7 +343,9 @@ class InvGenotyper:
             self._contig = contig
         ev = inv.measure(self.store, contig, start, end, self._ref, self._ev) if self._ref else \
             {"sr_j1": 0, "sr_j2": 0, "pe_j1": 0, "pe_j2": 0}
-        gt, gq, rq, _ratio = inv.genotype(ev, self.coverage, precise=precise)
+        gt, gq, rq, _ratio = inv.genotype(ev, self.coverage,
+                                          read_length=self.store.read_length or 150.0,
+                                          precise=precise)
         if gt == "0/0" and own:
             gt = "0/1"
         return {

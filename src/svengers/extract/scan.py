@@ -35,7 +35,7 @@ collecting, per record and with minimal Python work:
   depth's bins on the CRAM path, in fast_bin_size bins on the fast path (the
   fallback when no all-MAPQ bedgraph is given).
 
-The insert-size model is fit beforehand on a sample of proper pairs.
+The insert-size model is fit beforehand on proper pairs sampled across the genome.
 """
 
 from __future__ import annotations
@@ -206,16 +206,43 @@ class ContigEvidence:
     n_reads: int = 0
 
 
+def _fit_windows(contigs: dict[str, int], n: int) -> list[tuple[str, int, int]]:
+    """``n`` windows evenly spaced along the contigs laid end to end: (contig, start, end),
+    each from its sample point to the next one or its contig's end."""
+    names = list(contigs)
+    offsets = np.cumsum([0, *(contigs[c] for c in names)])
+    total = int(offsets[-1])
+    points = [i * total // n for i in range(n)]
+    windows = []
+    for k, g in enumerate(points):
+        ci = int(np.searchsorted(offsets, g, side="right")) - 1
+        nxt = points[k + 1] if k + 1 < n else total
+        end = min(int(offsets[ci + 1]), nxt) - int(offsets[ci])
+        start = g - int(offsets[ci])
+        if end > start:
+            windows.append((names[ci], start, end))
+    return windows
+
+
 def fit_insert_model(
-    cram: str, fasta: str, contigs: list[str], config: ExtractConfig
+    cram: str, fasta: str, contigs: dict[str, int], config: ExtractConfig
 ) -> InsertModel:
-    """Robust insert-size model (median/MAD) from proper pairs."""
+    """Robust insert-size model (median/MAD) from proper pairs (their leftmost read),
+    sampled across the genome: ``insert_fit_windows`` windows evenly spaced over the
+    contigs, up to ``insert_fit_pairs / insert_fit_windows`` pairs from each (the first
+    pairs of a BAM, the start of chr1, are a GC-rich telomeric arm)."""
     sizes: list[int] = []
     read_lengths: list[int] = []
-    target = config.insert_fit_pairs
+    n_windows = max(int(config.insert_fit_windows), 1)
+    quota = -(-config.insert_fit_pairs // n_windows)
+    windows = _fit_windows(contigs, n_windows)
+    used = 0
     with _open_reads(cram, fasta) as af:
-        for contig in contigs:
-            for rec in af.fetch(contig):
+        for contig, start, end in windows:
+            n = 0
+            for rec in af.fetch(contig, start, end):
+                if rec.reference_start < start:
+                    continue   # counted in the window before
                 flag = rec.flag
                 if flag & (_SKIP_ALWAYS | _SUPPLEMENTARY):
                     continue
@@ -226,10 +253,10 @@ def fit_insert_model(
                     sizes.append(tlen)
                     if len(read_lengths) < 100_000:
                         read_lengths.append(rec.query_length)
-                    if len(sizes) >= target:
+                    n += 1
+                    if n >= quota:
                         break
-            if len(sizes) >= target:
-                break
+            used += n > 0
     if len(sizes) < 10_000:
         raise ValueError(f"{cram}: only {len(sizes)} proper pairs for the insert model")
     arr = np.asarray(sizes)
@@ -237,7 +264,8 @@ def fit_insert_model(
     sigma = float(np.median(np.abs(arr - mu)) * 1.4826)
     read_length = float(np.median(read_lengths)) if read_lengths else 150.0
     logger.info(
-        "Insert model: mu=%.1f sigma=%.1f readlen=%.0f (n=%d)", mu, sigma, read_length, len(arr)
+        "Insert model: mu=%.1f sigma=%.1f readlen=%.0f (n=%d, %d of %d windows)",
+        mu, sigma, read_length, len(arr), used, len(windows),
     )
     return InsertModel(mu=mu, sigma=sigma, n_pairs=len(arr), read_length=read_length)
 
@@ -894,10 +922,12 @@ def _scan_records_py(
             orient = p.pe_inv
         elif self_rev and not mate_rev:
             orient = p.pe_dup  # everted: leftmost read is reverse (tandem dup)
-        elif span > max_insert:
-            orient = p.pe_del  # normal orientation, stretched insert
         else:
-            continue  # concordant
+            # normal orientation, stretched: the fragment (TLEN, what the insert model
+            # is fitted on; the start-to-start span when TLEN is 0) beyond the model
+            if (abs(rec.template_length) or span) <= max_insert:
+                continue  # concordant
+            orient = p.pe_del
         pe_pos1.append(pos)
         pe_pos2.append(mate_pos)
         pe_mate_tid.append(mate_tid)
@@ -965,7 +995,7 @@ def scan_cram(
     ``store``: an evidence store (root group already created) each worker
     writes its contig's junction evidence to; the results then hold the
     depth and read counts only."""
-    fit_contigs = [c for c in contigs if c not in ("chrY", "chrM")][:4]
+    fit_contigs = {c: n for c, n in contigs.items() if c not in ("chrY", "chrM")} or contigs
     insert = fit_insert_model(cram, fasta, fit_contigs, config)
 
     # longest contigs first: chr1 submitted last would finish alone, long

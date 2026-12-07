@@ -41,7 +41,11 @@ class ExtractConfig:
     scan_engine: str = "cython"
     insert_bin_size: int = 100       # bin size of the local insert-size track
     insert_fit_pairs: int = 1_000_000  # proper pairs used to fit the insert-size model
-    insert_z_discordant: float = 4.0   # |insert - mu| > z*sigma => discordant
+    insert_fit_windows: int = 200   # ... sampled in this many windows spread over the genome
+    # |insert - mu| > z*sigma => discordant: what the scan stores (deletion-like pairs on
+    # |TLEN|); the caller and the cohort genotyper count deletion-like pairs from a stricter,
+    # per-library bound (breakpoint.pe_del_min_z, pe_del_stray_per_gap)
+    insert_z_discordant: float = 4.0
     max_discordant_insert: int = 10_000_000  # ignore pairs beyond this span (chromosome arms)
     baf_min_dp: int = 8              # minimum depth at a SNV site to use its BAF
     # reference-allele tracks (store schema 0.8, <contig>/ref/;
@@ -139,6 +143,18 @@ class BreakpointConfig:
     """PE/SR clustering and junction resolution."""
 
     min_pe: int = 3                  # discordant pairs to seed a PE cluster
+    # Deletion-like pairs counted by the caller and the cohort genotyper: those whose fragment
+    # (start-to-start span + read length) exceeds a per-library bound, computed by `call` and
+    # kept in the store (attribute pe_del_bound). The scan stores them from mu +
+    # extract.insert_z_discordant sigma; the bound starts at mu + pe_del_min_z sigma and is
+    # raised until the genome's tail pairs (fragments up to mu + 8 sigma, autosomes) leave
+    # at most pe_del_stray_per_gap of them per PE cluster gap (mu + 3 sigma) on average.
+    # Random strays of the insert distribution's tail falling within one gap make pair-only
+    # deletions: HG002's library (sigma 168, a gap of 880 bp) holds 0.40 strays per gap at
+    # 4 sigma and gained 870 false deletions there, the dataset_paper and Platinum libraries
+    # (sigma 70-90) 0.05-0.10. 0: the bound is mu + pe_del_min_z sigma.
+    pe_del_min_z: float = 4.0
+    pe_del_stray_per_gap: float = 0.04
     min_sr: int = 2                  # clipped reads at the same position to seed an SR breakpoint
     min_cigar_support: int = 3       # reads sharing a CIGAR deletion to form a junction
     # everted-pair clusters with zero split-read/realignment support are ~99.8%

@@ -178,7 +178,9 @@ the same run).
 - `--evidence-store OLD/S.evidence.zarr` (v2.2) re-calls a genome from the junction
   evidence of an earlier store instead of scanning the CRAM again (depth and BAF from the
   tracks, as on the fast path): same calls as a CRAM run of the same code, ~8 min per
-  genome. Use it to re-call a cohort after a change to segmentation or the panel.
+  genome. Use it to re-call a cohort after a change to segmentation or the panel. Since
+  3.0 the re-call reads the read length the scan stored (schema 0.8; 150 before, and for
+  older stores).
 
 **Fast path.** If your pipeline already produces a 1 kb depth track and a per-site VAF
 track, pass them with `--depth-bedgraph` / `--vaf-bedgraph` alongside the CRAM: depth and
@@ -315,9 +317,16 @@ Architecture rules that hold throughout:
 parallel worker processes) collects, from primary non-duplicate reads:
 
 - binned depth (read-start counts per 100 bp bin, MAPQ ≥ 1) when no depth track is given;
-- discordant pairs (MAPQ ≥ 10), classed DEL-like (insert beyond μ + 4σ), DUP-like
+- discordant pairs (MAPQ ≥ 10), classed DEL-like (fragment length, `TLEN`, beyond μ + 4σ;
+  before 3.0 the start-to-start span, about one read length shorter, was compared), DUP-like
   (everted), INV-like or inter-contig, after fitting the insert-size model on 1 M proper
-  pairs;
+  pairs sampled in 200 windows spread over the genome (before 3.0: the first pairs of the
+  file, the start of chr1). The store keeps every DEL-like pair; the caller and the cohort
+  genotyper count those whose fragment exceeds a bound set per library (store attribute
+  `pe_del_bound`): μ + 4σ, raised until the strays of the insert distribution's tail are
+  rare within one pair-cluster window (`[breakpoint] pe_del_stray_per_gap`, 0.04 per
+  μ + 3σ). A wide library makes many more strays: HG002's (σ 168) gets μ + 5.1σ, the
+  dataset_paper and Platinum ones (σ 71-89) μ + 4.1-4.5σ;
 - soft clips ≥ 15 bp with mean base quality ≥ 10, with their sequences;
 - CIGAR deletions ≥ 30 bp (operations closer than 30 bp within a read are summed): the
   main evidence for 50-300 bp deletions, which aligners align through rather than clip;
@@ -544,7 +553,8 @@ table is sorted by its first position.
 | `oea/{pos,strand,mapq}` | uint32, uint8, uint8 | a mapped read whose mate is unmapped: start, 1 = reverse, MAPQ |
 | `sa/{pos,side}` | uint32, uint8 | a primary read with an `SA` tag and a soft clip ≥ `min_clip_len`, keyed by its longer clip (left on a tie) as in `sr/` (`extract.aux_evidence` only) |
 | `sa/{sa_tid,sa_pos,sa_strand,sa_mapq}` | int32, uint32, uint8, uint8 | the SA's first alignment: contig index (-1 unknown), 0-based position, 1 = '-', MAPQ |
-| attr `read_length` | float | median read length of the insert-size fit (`null` without a CRAM) |
+| attr `read_length` | float | median read length of the insert-size fit (`null` without a CRAM); a re-call (`--evidence-store`) reads it, and so do the inversion genotypes |
+| attr `pe_del_bound` | float | fragment length (start-to-start span + read length) a DEL-like pair must exceed to count, set by `call` from the store's own pairs (`[breakpoint] pe_del_min_z`, `pe_del_stray_per_gap`); the cohort genotyper counts the same pairs, and computes the bound the same way on a store without it (since 3.0) |
 | attr `complete` | bool | `false` from the store's creation, `true` once `call` has written it and its VCF. Readers warn, never fail, on a store without it |
 
 The discordant pairs, one-end-anchored reads, clips, CIGAR events and SA rows all come

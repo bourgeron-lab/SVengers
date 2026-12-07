@@ -1049,10 +1049,15 @@ def scan_records(AlignmentFile af not None, contig, params, buffers, dict tids n
             orient = p.pe_inv
         elif self_rev and not mate_rev:
             orient = p.pe_dup  # everted: leftmost read is reverse (tandem dup)
-        elif span > p.max_insert:
-            orient = p.pe_del  # normal orientation, stretched insert
         else:
-            continue  # concordant
+            # normal orientation, stretched: the fragment (TLEN, what the insert model
+            # is fitted on; the start-to-start span when TLEN is 0) beyond the model
+            tlen = b.core.isize
+            if tlen < 0:
+                tlen = -tlen
+            if (tlen if tlen != 0 else span) <= p.max_insert:
+                continue  # concordant
+            orient = p.pe_del
         push_u32(pe_pos1, pos)
         push_u32(pe_pos2, mate_pos)
         push_i32(pe_mate_tid, mate_tid)

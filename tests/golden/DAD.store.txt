@@ -16,6 +16,7 @@
  "karyotype": null,
  "karyotype_note": null,
  "mean_depth": 30,
+ "pe_del_bound": 559.1,
  "ploidy": {
   "chr1": 2,
   "chr2": 2,
@@ -56,12 +57,12 @@ chr1/ins/sum	(9000,)	float32	5c45bb146c5330c9
 chr1/oea/mapq	(0,)	uint8	e3b0c44298fc1c14
 chr1/oea/pos	(0,)	uint32	e3b0c44298fc1c14
 chr1/oea/strand	(0,)	uint8	e3b0c44298fc1c14
-chr1/pe/mapq	(24,)	uint8	dbbc46eee38ed657
-chr1/pe/mate_tid	(24,)	int32	2ea9ab9198d16380
-chr1/pe/orient	(24,)	uint8	9d908ecfb6b256de
-chr1/pe/pos1	(24,)	uint32	eab2fa6df6bd9b0c
-chr1/pe/pos2	(24,)	uint32	2dc122254957b96a
-chr1/pe/strand	(24,)	uint8	358dd46dc13e85b0
+chr1/pe/mapq	(27,)	uint8	db199333182f63d8
+chr1/pe/mate_tid	(27,)	int32	77133f431d5e12dd
+chr1/pe/orient	(27,)	uint8	ea49aa9f6f6cf2d5
+chr1/pe/pos1	(27,)	uint32	b16b188ea13e3e61
+chr1/pe/pos2	(27,)	uint32	764cacd30fe235bf
+chr1/pe/strand	(27,)	uint8	f3e2d95108f66c4a
 chr1/ref/gap	(9000,)	uint8	6da17bae4cb3fff0
 chr1/ref/span	(36000,)	uint8	b9b636dca864957f
 chr1/sr/cliplen	(13,)	uint16	cd8d76636db35f8f

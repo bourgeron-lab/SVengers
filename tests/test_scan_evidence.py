@@ -36,7 +36,7 @@ def _fasta(tmp_path):
 
 
 def _read(header, pos, cigar="100M", flag=0x1 | 0x40, mapq=60, tid=0, mate_tid=0,
-          mate_pos=None, seq=None, tags=()):
+          mate_pos=None, seq=None, tags=(), tlen=0):
     """One aligned record; ``flag`` as given (paired by default)."""
     a = pysam.AlignedSegment(header)
     a.query_name = f"r{pos}_{flag}_{cigar}"
@@ -51,6 +51,7 @@ def _read(header, pos, cigar="100M", flag=0x1 | 0x40, mapq=60, tid=0, mate_tid=0
         qlen = sum(n for op, n in a.cigartuples if op in (0, 1, 4, 7, 8))
     a.next_reference_id = mate_tid
     a.next_reference_start = pos if mate_pos is None else mate_pos
+    a.template_length = tlen
     a.query_sequence = seq if seq is not None else ("ACGT" * qlen)[:qlen]
     a.query_qualities = pysam.qualitystring_to_array("I" * qlen)
     for t, v in tags:
@@ -114,6 +115,27 @@ def test_discordant_pairs_keep_both_strands(tmp_path):
     pe = st.pe("chr1", 0, 20_000, extra=True)
     assert pe["strand"].tolist() == [2, 1, 0, 3, 1]
     assert "strand" not in st.pe("chr1", 0, 20_000)   # callers read what they read before
+
+
+@pytest.mark.parametrize("engine", ["python", "cython"])
+def test_deletion_pairs_are_tested_on_the_fragment(tmp_path, engine):
+    """A pair is DEL-like when its fragment (TLEN, what the insert model is fitted on)
+    is beyond mu + 4 sigma (560 here), not its start-to-start span, which is shorter by
+    the mate's aligned length (review C6: deletions of ~250-400 bp lost their pairs).
+    Without a TLEN (0) the span stands in."""
+    def build(h):
+        return [
+            _read(h, 10_000, flag=P | R1 | MREV, mate_pos=10_480, tlen=580),   # span 480: DEL
+            _read(h, 10_480, flag=P | REV, mate_pos=10_000, tlen=-580),
+            _read(h, 12_000, flag=P | R1 | MREV, mate_pos=12_420, tlen=520),   # concordant
+            _read(h, 12_420, flag=P | REV, mate_pos=12_000, tlen=-520),
+            _read(h, 14_000, flag=P | R1 | MREV, mate_pos=14_600),             # no TLEN, span 600
+            _read(h, 16_000, flag=P | R1 | MREV, mate_pos=16_500),             # no TLEN, span 500
+        ]
+
+    ev = _scan(tmp_path, build, scan_engine=engine)
+    assert ev.pe["pos1"].tolist() == [10_000, 14_000]
+    assert ev.pe["orient"].tolist() == [PE_DEL, PE_DEL]
 
 
 def test_older_store_has_no_strand(tmp_path):

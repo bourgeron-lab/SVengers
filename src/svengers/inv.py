@@ -482,11 +482,12 @@ def scan_sample(store, fasta: str, contigs: list[str] | None = None,
             ref = fa.fetch(c).upper().encode()
             calls = scan_contig(store, c, ref, config)
             cov = float(store.meta.get("coverage", 0) or 0)
+            rl = store.read_length or 150.0
             cev = ContigEvidence(store, c)
             for v in calls:
                 if v.precise:
                     v.ev = measure(store, c, v.start, v.end, ref, cev)
-                    v.gt, v.gq, _rq, v.ratio = genotype(v.ev, cov)
+                    v.gt, v.gq, _rq, v.ratio = genotype(v.ev, cov, read_length=rl)
                     if v.gt == "0/0":
                         v.gt = "0/1"   # found by the scan: carrier (clips beyond MEASURE_TOL)
             out += calls
