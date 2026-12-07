@@ -501,6 +501,19 @@ now uploads `dist/svengers-*` only.
   - Cohort gate OK: strict de novo duplications 611 → 587 (below 1 kb 7 → 1, 1-10 kb 37 →
     28), confirmed de novo duplications 33 unchanged, MVR median 0.0232 → 0.0229,
     transmission median 0.817 → 0.818. Test: `tests/test_regenotype.py`.
+- **Copy number 0 reaches the filter as 0** (W3b, review C1).
+  `filter` read `CN`, `CNQ` and `BAFDEV` with `fmt.get(key) or missing`, so a homozygous
+  deletion's CN 0 became −1 (no copy number), a CNQ or BAFDEV of 0.0 became missing. The
+  `cn`, `cnq` and `baf_dev` features of these calls were then those of a call without a
+  copy number, `fc_residual` and `frac_consistent` compared an empty region with half the
+  depth (the fallback for a DEL without CN), and the CN 0-1 rescues
+  (`TERMINAL_DEL_DEPTH`, `UNIQUE_DEL_DEPTH`) never saw them. A missing field is now told
+  from a zero (`fmt_value`). v15 was trained on the old values. Re-filtered with v15, two
+  dataset_paper genomes have 302 and 337 calls at CN 0 (mostly deletions of 1-10 kb):
+  `fc_residual` and `frac_consistent` change on most of them, SQ on 213 and 244 calls,
+  and PASS gains 3 and 1 calls (deletions at CN 0, one `UNIQUE_DEL_DEPTH` rescue each)
+  of about 11,000. No CNQ of 0.0 occurs; 39-40 calls per genome have a BAFDEV of 0.0.
+  Test: `tests/test_hard_filters.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A

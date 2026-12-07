@@ -50,6 +50,13 @@ _NEW_INFO = [
 ]
 
 
+def fmt_value(fmt, key: str, missing):
+    """A FORMAT value, or `missing` when the field is absent. Not `fmt.get(key) or missing`:
+    CN 0 (a homozygous deletion), CNQ 0.0 and BAFDEV 0.0 are values, not gaps."""
+    value = fmt.get(key)
+    return missing if value is None else value
+
+
 def reaches_contig_end(store, contig: str, start: int, end: int, length: int | None) -> bool:
     """A loss reaching a contig end, as `bnd` reads it: within TERMINAL_BP of
     it, with at most TERMINAL_TAIL_BP of callable (unmasked) sequence past it."""
@@ -204,8 +211,8 @@ def run_filter(
                 start,
                 end,
                 svtype,
-                cn=int(fmt.get("CN") or -1),
-                cnq=float(fmt.get("CNQ") or float("nan")),
+                cn=int(fmt_value(fmt, "CN", -1)),
+                cnq=float(fmt_value(fmt, "CNQ", float("nan"))),
                 gq=int(fmt.get("GQ") or 0),
                 pe=int(fmt.get("PE") or 0),
                 sr=int(fmt.get("SR") or 0),
@@ -216,7 +223,7 @@ def run_filter(
                 precise="IMPRECISE" not in rec.info,
                 homlen=int(info_one(rec, "HOMLEN", -1)),
                 baf_n=int(fmt.get("BAFN") or 0),
-                baf_dev=float(fmt.get("BAFDEV") or float("nan")),
+                baf_dev=float(fmt_value(fmt, "BAFDEV", float("nan"))),
             )
             tags = hard_filter_tags(feats, end - start, config.filter)
             if (
