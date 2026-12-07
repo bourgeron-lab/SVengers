@@ -37,6 +37,7 @@ from .breakpoints.cluster import cluster_pe, cluster_sr
 from .config import BreakpointConfig
 from .extract.store import PE_INV, SR_LEFT_CLIP, SR_RIGHT_CLIP
 from .sexes import written_gt
+from .vcfout import new_header, ref_base
 
 logger = logging.getLogger(__name__)
 
@@ -499,7 +500,7 @@ def header_lines() -> list[str]:
         '##ALT=<ID=INV,Description="Inversion">',
         '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">',
         '##INFO=<ID=END,Number=1,Type=Integer,Description="End position of the variant">',
-        '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Signed length of the variant">',
+        '##INFO=<ID=SVLEN,Number=.,Type=Integer,Description="Signed length of the variant">',
         '##INFO=<ID=IMPRECISE,Number=0,Type=Flag,Description="Breakpoints not base-pair resolved">',
         '##INFO=<ID=CIPOS,Number=2,Type=Integer,Description="Confidence interval around POS">',
         '##INFO=<ID=CIEND,Number=2,Type=Integer,Description="Confidence interval around END">',
@@ -532,9 +533,12 @@ def add_header(header) -> None:
             header.add_line(line)
 
 
-def new_record(vf, v: Inversion, sample: str, ident: str, copies: int = 2):
-    """A pysam record of one inversion (POS = the base before A, padding; END = B: inverted bases A+1..B)."""
-    rec = vf.new_record(contig=v.contig, start=max(v.start - 1, 0), stop=v.end, alleles=("N", "<INV>"),
+def new_record(vf, v: Inversion, sample: str, ident: str, copies: int = 2, fasta=None):
+    """A pysam record of one inversion (POS = the base before A, padding; END = B: inverted
+    bases A+1..B); REF the base at POS in ``fasta`` (a pysam.FastaFile; N without it)."""
+    start = max(v.start - 1, 0)
+    rec = vf.new_record(contig=v.contig, start=start, stop=v.end,
+                        alleles=(ref_base(fasta, v.contig, start + 1), "<INV>"),
                         id=ident, filter=v.filters or ["PASS"])
     rec.info["SVTYPE"] = "INV"
     rec.info["SVLEN"] = v.size
@@ -563,12 +567,12 @@ def write_vcf(calls: list[Inversion], sample: str, fasta: str, out: str) -> None
 
     from .reference import read_fai
 
-    hdr = pysam.VariantHeader()
+    hdr = new_header()
     for c in read_fai(fasta):
         hdr.contigs.add(c.name, length=c.length)
     add_header(hdr)
     hdr.add_sample(sample)
-    with pysam.VariantFile(out, "wz", header=hdr) as vf:
+    with pysam.VariantFile(out, "wz", header=hdr) as vf, pysam.FastaFile(str(fasta)) as fa:
         for k, v in enumerate(sorted(calls, key=lambda x: (hdr.contigs[x.contig].id, x.start))):
-            vf.write(new_record(vf, v, sample, f"svengers_INV_{k}"))
+            vf.write(new_record(vf, v, sample, f"svengers_INV_{k}", fasta=fa))
     pysam.tabix_index(out, preset="vcf", force=True)

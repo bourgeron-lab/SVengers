@@ -47,7 +47,8 @@ def _spectra_figures(sites: list[dict]):
             axes[0].hist(np.log10(sizes), bins=40, alpha=0.65, label=svtype, color=color)
     axes[0].set_xlabel("log10(taille pb)")
     axes[0].set_ylabel("sites PASS")
-    axes[0].legend()
+    if axes[0].get_legend_handles_labels()[1]:   # no PASS site: no histogram, no legend
+        axes[0].legend()
     axes[0].set_title("Spectre de tailles")
     afs = [s["af"] for s in passing if s["af"] > 0]
     axes[1].hist(afs, bins=40, color="#588157")

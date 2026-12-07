@@ -11,7 +11,7 @@ from svengers.cohort.merge import MemberCall, cluster_calls, read_sample_calls, 
 from svengers.extract.store import SR_LEFT_CLIP, SR_RIGHT_CLIP, EvidenceStore, EvidenceStoreWriter
 from svengers.genotype.clipverify import encode
 from svengers.reference import Contig
-from svengers.vcfout import span, sv_record
+from svengers.vcfout import info_one, span, sv_record
 
 CONTIG, LENGTH = "chrT", 20_000
 P, SIZE = 10_000, 300            # SIZE novel bases inserted before ref[P]
@@ -181,7 +181,7 @@ def test_vcf_round_trip_merge_and_forced_genotype(tmp_path):
         paths.append(out)
     with pysam.VariantFile(paths[0]) as vf:
         r = next(iter(vf))
-    assert r.info["SVTYPE"] == "INS" and r.pos == P and r.stop == P and r.info["SVLEN"] == 90
+    assert r.info["SVTYPE"] == "INS" and r.pos == P and r.stop == P and info_one(r, "SVLEN") == 90
     assert r.info["INS_LEN_MIN"] and span(r) == (P, P + 1)
     got = read_sample_calls(paths[0])
     assert list(got) == [(CONTIG, "INS")] and got[(CONTIG, "INS")][0].svlen == 90
@@ -190,7 +190,7 @@ def test_vcf_round_trip_merge_and_forced_genotype(tmp_path):
     assert run_merge(paths, [Contig(CONTIG, LENGTH, "autosome")], sites) == 1
     with pysam.VariantFile(sites) as vf:
         s = next(iter(vf))
-    assert s.id == "svengers_ins_site_1" and s.info["NSAMPLES"] == 2 and s.info["SVLEN"] == 90
+    assert s.id == "svengers_ins_site_1" and s.info["NSAMPLES"] == 2 and info_one(s, "SVLEN") == 90
     assert s.stop == s.pos and abs(s.pos - P) <= 3
     with gzip.open(sites.replace(".vcf.gz", ".members.tsv.gz"), "rt") as fh:
         assert sorted(fh.read().split()) == sorted(["svengers_ins_site_1", "S1", "svengers_ins_site_1", "S2"])

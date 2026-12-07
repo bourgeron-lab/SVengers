@@ -4,6 +4,7 @@ import pytest
 from svengers.breakpoints.cluster import Junction
 from svengers.breakpoints.resolve import (
     _fit_align,
+    homology_span,
     merge_junction_sets,
     microhomology,
     recover_junctions,
@@ -53,6 +54,9 @@ def test_right_clip_downstream_is_del(ref):
     j = junctions[0]
     assert (j.svtype, j.start, j.end) == ("DEL", 2000, 2500)
     assert j.precise and j.sr >= 4  # support counted on both breakpoint sides
+    # base-precise up to the micro-homology it slides over: CIPOS = CIEND
+    assert j.cipos == j.ciend == (-homology_span(ref, 2000, 2500)[0], homology_span(ref, 2000, 2500)[1])
+    assert j.cipos[1] - j.cipos[0] == j.homlen
 
 
 def test_right_clip_upstream_is_tandem_dup(ref):
@@ -99,6 +103,8 @@ def test_microhomology():
     base = np.frombuffer(b"AAAATTTTCCCCGGGGACGTACGTAAAATTTT", dtype=np.uint8)
     # ref[0:4] == ref[24:28] == AAAA and ref[4:8] == ref[28:32] == TTTT
     assert microhomology(base, 4, 28) == 8  # 4 forward (TTTT) + 4 backward (AAAA)
+    assert homology_span(base, 4, 28) == (4, 4)
+    assert homology_span(base, 8, 28) == (0, 0)   # ref[7] T != ref[27] A, ref[8] C != ref[28] T
     rng = np.random.default_rng(1)
     rand = rng.choice(np.frombuffer(b"ACGT", dtype=np.uint8), size=1000)
     assert microhomology(rand, 100, 600) <= 4  # random: tiny by chance
@@ -110,13 +116,14 @@ def test_merge_junction_sets_refines_and_appends():
         pe=6, sr_start=0, sr_end=0, precise=False,
     )
     resolved = [
-        Junction("DUP", 4000, 4800, (0, 0), (0, 0), 0, 3, 3, True, homlen=7),
+        Junction("DUP", 4000, 4800, (-3, 4), (-3, 4), 0, 3, 3, True, homlen=7),
         Junction("DEL", 8000, 8300, (0, 0), (0, 0), 0, 2, 2, True, homlen=2),
     ]
     merged = merge_junction_sets([pe_junc], resolved)
     assert len(merged) == 2
     dup = next(j for j in merged if j.svtype == "DUP")
     assert (dup.start, dup.end, dup.precise, dup.homlen) == (4000, 4800, True, 7)
+    assert dup.cipos == dup.ciend == (-3, 4)   # the resolved junction's homology interval
     assert dup.pe == 6  # PE support preserved
     assert any(j.svtype == "DEL" and j.start == 8000 for j in merged)
 

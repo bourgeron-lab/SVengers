@@ -107,6 +107,17 @@ workflow {
 
     // manifest rows: sample_id, cram, batch, sex, depth_bedgraph, vaf_bedgraph,
     // depth_allmq_bedgraph (optional column: mosdepth -Q 0, for the store's depth_allmq)
+    // a repeated sample_id would run twice and publish over itself
+    def manifest_lines = file(params.manifest, checkIfExists: true).readLines().findAll { it.trim() }
+    def id_col = manifest_lines ? manifest_lines[0].split('\t').toList().indexOf('sample_id') : -1
+    if (id_col < 0) {
+        error "${params.manifest}: no sample_id column"
+    }
+    def repeated = manifest_lines.drop(1).collect { it.split('\t')[id_col].trim() }
+        .countBy { it }.findAll { it.value > 1 }.keySet()
+    if (repeated) {
+        error "${params.manifest}: sample_id repeated: ${repeated.take(5).join(', ')}${repeated.size() > 5 ? ', ...' : ''}"
+    }
     def samples = Channel
         .fromPath(params.manifest, checkIfExists: true)
         .splitCsv(header: true, sep: '\t')

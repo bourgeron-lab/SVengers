@@ -276,7 +276,7 @@ def merge(
         paths, read_fai(fasta), out, min_gq=min_gq, pass_only=not include_filtered,
         rescue_min_sq=None if rescue_min_sq < 0 else rescue_min_sq,
         rescue_min_samples=rescue_min_samples, rescue_total_sq=rescue_total_sq,
-        jobs=resolve_jobs(jobs),
+        jobs=resolve_jobs(jobs), fasta=fasta,
     )
     from .cohort.merge import members_path
 

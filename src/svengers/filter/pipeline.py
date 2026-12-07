@@ -14,7 +14,7 @@ import pysam
 from ..config import Config
 from ..extract.store import EvidenceStore
 from ..sexes import is_ref_gt, region_copies, written_gt
-from ..vcfout import span, spec_coords
+from ..vcfout import info_one, span, spec_coords
 from .annotate import ContextAnnotator
 from .features import FeatureExtractor
 from .hard_filters import hard_filter_tags
@@ -214,7 +214,7 @@ def run_filter(
                 ins_pairs=int(fmt.get("IP") or 0),
                 source=rec.info.get("SOURCE", "DEPTH"),
                 precise="IMPRECISE" not in rec.info,
-                homlen=int(rec.info.get("HOMLEN", -1)),
+                homlen=int(info_one(rec, "HOMLEN", -1)),
                 baf_n=int(fmt.get("BAFN") or 0),
                 baf_dev=float(fmt.get("BAFDEV") or float("nan")),
             )
@@ -290,6 +290,8 @@ def run_filter(
 
         out_path = str(vcf_out)
         mode = "wz" if out_path.endswith(".gz") else "w"
+        # REF of the inversion and insertion records (extra is empty without a reference)
+        fa = pysam.FastaFile(str(config.reference.fasta)) if extra else None
         with pysam.VariantFile(out_path, mode, header=header) as out:
             def flush_extra(upto) -> None:
                 nonlocal extra_next
@@ -297,10 +299,12 @@ def run_filter(
                     _, _, kind, k, v = extra[extra_next]
                     if kind == 0:
                         rec_x = invmod.new_record(out, v, sample, f"svengers_INV_{k}",
-                                                  copies=region_copies(ploidy, v.contig, v.start, v.end))
+                                                  copies=region_copies(ploidy, v.contig, v.start, v.end),
+                                                  fasta=fa)
                     else:
                         rec_x = insmod.new_record(out, v, sample, f"svengers_INS_{k}",
-                                                  copies=region_copies(ploidy, v.contig, v.pos, v.pos + 1))
+                                                  copies=region_copies(ploidy, v.contig, v.pos, v.pos + 1),
+                                                  fasta=fa)
                     out.write(rec_x)
                     extra_next += 1
 
@@ -371,6 +375,8 @@ def run_filter(
                     )
             if extra:
                 flush_extra(None)
+        if fa is not None:
+            fa.close()
     if feat_fh is not None:
         feat_fh.close()
     if mode == "wz":

@@ -824,6 +824,7 @@ def run_cohort_filter(
     tmp = tempfile.mkdtemp(prefix=".cohort_parts_", dir=Path(out_path).parent)
     _SHARED.clear()
     tables: dict = {}
+    table_path: dict = {}
     try:
         # text tables of earlier runs: binary copies in the temporary directory
         converted: dict[str, tuple[str, str]] = {}
@@ -851,10 +852,15 @@ def run_cohort_filter(
             else:
                 t = open_table(path, mapped=mapped, keep_fd=keep_fd)
                 t.check(sites)
-                if t.n_genotyped == 0:   # the text table had no row
+                # the text table had no row (with no site, no table has one)
+                if t.n_genotyped == 0 and n_sites:
                     logger.warning("Empty genotype table: %s", path)
                     continue
+            if t.sample in tables:   # the second would silently replace the first
+                raise ValueError(f"two genotype tables of sample {t.sample}: "
+                                 f"{table_path[t.sample]} and {path}")
             tables[t.sample] = t
+            table_path[t.sample] = path
         samples = sorted(tables)
         if not samples:
             raise ValueError("No genotype tables to assemble")

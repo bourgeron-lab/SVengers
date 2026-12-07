@@ -78,13 +78,15 @@ def vcf_regions(path: str | Path, size: int | None = None) -> list[Region]:
 def split_regions(path: str | Path, jobs: int) -> list[Region | None]:
     """The regions to map over with ``jobs`` workers, or [None] (the whole
     file, one pass) when serial or when the file has no index — warned, as
-    a missing .tbi silently cost a 2670-sample PED step 1 h on one core."""
+    a missing .tbi silently cost a 2670-sample PED step 1 h on one core —,
+    or has no record (no region: callers read the samples from the first
+    part)."""
     if jobs <= 1:
         return [None]
     if not has_index(path):
         logger.warning("%s has no .tbi/.csi index: one core instead of %d", path, jobs)
         return [None]
-    return vcf_regions(path)
+    return vcf_regions(path) or [None]
 
 
 def fetch_region(vf: pysam.VariantFile, region: Region) -> Iterator:

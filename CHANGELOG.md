@@ -426,6 +426,57 @@ now uploads `dist/svengers-*` only.
     unchanged, INV 2,357 → 2,208; MVR median 0.0236 and transmission median 0.815
     unchanged. Sites with the same members and coordinates keep their genotypes and trio
     rows. Tests: `tests/test_cohort.py`, `tests/test_pon.py`, `tests/test_bnd.py`.
+- **VCF details; a missing bedgraph contig, empty inputs and repeated samples are errors**
+  (W3a, review 2026-12-01).
+  - VCFs written from scratch declare `##fileformat=VCFv4.3`, as the README said (pysam
+    wrote 4.2), and `SVLEN` and `HOMLEN` as `Number=.`, as the 4.3 specification does.
+    SVengers reads the first value (`vcfout.info_one`), so VCFs of earlier versions read as
+    before; a header copied from an input VCF keeps that file's version.
+  - `REF` is the reference base at `POS`, where it was `N`: sample calls (`call`), the
+    inversions and insertions `filter` adds, and the cohort sites (`merge`, from its
+    `--fasta`); `N` where the reference has an IUPAC code, which VCF 4.3 does not allow in
+    `REF`, as the breakend VCF wrote until now. `merge` stops on calls of a contig absent
+    from that reference.
+  - A precise junction's micro-homology is its `CIPOS` / `CIEND`. The review asked for
+    `(0, HOMLEN)`, the convention of Manta and DELLY, which left-align the junction; SVengers
+    places it where the split reads put it, so the homology can run both ways: `(-b, f)`, `b`
+    and `f` the bases it can slide to the left and to the right, `HOMLEN = b + f`. A depth
+    or pair call refined by the junction takes its interval (it was set to `(0, 0)`).
+    Before, precise calls had no `CIPOS` (read as `(0, 0)`) whatever their `HOMLEN`. The
+    filter reads precision from `IMPRECISE` alone, so scores do not move.
+  - The breakend VCF's `GT` is `0/1`, `1` on a one-copy contig (a man's chrX and chrY,
+    from the store's ploidy), where it was missing: every record is a carrier, and zygosity
+    is not estimated.
+  - A depth bedgraph with no row for a contig being called stops `call`. It was read as
+    zero depth with a warning: a missing chrX made a whole-chromosome loss and a male
+    karyotype. mosdepth writes a row for every contig of the alignment header, so such a
+    bedgraph is of another reference or truncated. Of the 4,169 GHFC 1 kb bedgraphs (2,960
+    in the run manifests), one, in no manifest, names its contigs `1`, `2`, … and would have
+    been called as zero depth everywhere; the others have chr1-22, X and Y.
+  - Empty inputs: with `--jobs` above 1, `report` found no region in an indexed VCF without
+    records and stopped on an `IndexError` (it now reads the file in one pass); `cohort-filter` on zero
+    sites refused every genotype table as empty ("No genotype tables"); a figure without a
+    labelled line no longer asks for a legend.
+  - Repeated samples: two genotype tables of one sample stop `cohort-filter`, where the
+    second replaced the first; a `sample_id` repeated in the Nextflow manifest stops the
+    workflow before any job (it ran twice and published over itself; `svengers manifest
+    validate` already refused it).
+  - Validation on dataset_paper. Cohort: `merge` with the reference gives the dev/3.0 sites
+    and members, `REF` aside (A 162,359, C 170,028, G 165,113, T 155,254, N 88);
+    `cohort-filter` and `ped-annotate` give identical records but `REF`, identical trio
+    report and summary; the header differs in the version and `SVLEN`'s `Number` only, and
+    bcftools selects the same 28,757 records with `INFO/SVLEN<-1000`. Re-call of two genomes
+    (a man and a woman, from their stores with the production bedgraphs and panel), old vs
+    new code: same records, `FILTER`s and scores; `REF` a base at 99.7 % of them; `CIPOS` /
+    `CIEND` on the 8,132 and 8,338 precise calls with micro-homology, each as wide as its
+    `HOMLEN`, the homology running left only at about 46 %, right only at 39 %, both ways at
+    15 % (`(0, HOMLEN)` would have misplaced about 61 %); Truvari old vs new filtered PASS calls:
+    10,442 and 11,146 true positives, no FP or FN. `bnd` on six genomes (three men, three
+    women): same TSVs, breakend records identical but `GT` (on the men's chrX outside the
+    PARs and chrY `1`; a woman's chrY junctions keep `0/1`, as her chrY calls in the sample
+    VCFs do).
+    Tests: `tests/test_vcfout.py`, `tests/test_bnd.py`, `tests/test_resolve.py`,
+    `tests/test_gtable.py`, `tests/test_parallel.py`, `tests/test_depth.py`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A
