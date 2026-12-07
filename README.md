@@ -855,8 +855,10 @@ reference).
 
 Every site is genotyped in every sample from its evidence store alone, with the same
 likelihood as at calling: copy ratio over the site, discordant pairs and split reads
-supporting that adjacency (split reads within 100 bp of the breakpoints, pairs within
-μ + 3σ), CIGAR deletions and BAF. Carriers missed at the single-sample stage are recovered
+supporting that adjacency (split reads within 100 bp of the breakpoints, clipped on the
+junction's sides: a deletion's on the right at its start and on the left at its end, a
+tandem duplication's the other way round, as at calling; before 3.0 the deletion's sides
+were counted at duplication sites too; pairs within μ + 3σ), CIGAR deletions and BAF. Carriers missed at the single-sample stage are recovered
 without reading any CRAM; chrY is skipped in women. One job per sample, I/O-light
 (~100 MB per store), so it parallelizes widely. With `--members sites.members.tsv.gz`, a
 site the sample's own passing call nominated keeps a non-reference genotype when the prior
