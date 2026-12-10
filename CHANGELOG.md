@@ -11,6 +11,11 @@ and filters are those of 2.8.0; not for production cohorts. Its GitHub release a
 a stray `default.gitignore` (the `.gitignore` uv build writes in `dist/`); the release workflow
 now uploads `dist/svengers-*` only.
 
+Pre-release **3.0.0.dev2** (2026-12-10): `dev/3.0` as of M3 and the coverage-wave work below
+(store schema 0.8, PoN 0.3 with an optional wave basis), published as
+`ghcr.io/bourgeron-lab/svengers:3.0.0.dev2` for ghfc-ngs's wave QC and corrected coverage.
+Calls differ from 3.0.0.dev1 (every M3 entry below); not for production cohorts.
+
 - **Portable filter models** (M1): `models/v15` and `models/v12b` now ship
   `model_{del,dup}.npz` + `.json` (tree node arrays, baseline, isotonic thresholds), read
   with numpy alone, no pickle and no scikit-learn; scores are bit for bit those of the
@@ -554,6 +559,26 @@ now uploads `dist/svengers-*` only.
   - Golden: 1-3 more deletion pairs per contig in the stores and the store attribute
     `pe_del_bound`; calls identical. Tests: `tests/test_scan_evidence.py`,
     `tests/test_insert_model.py`, `tests/test_junctions.py`, `tests/test_pair_bound.py`.
+- **Coverage-wave correction** (`svengers pon wave`). A panel of normals can carry a wave
+  basis: the leading components of a genome-wide SVD of 100 kb depth profiles of the panel
+  and of wavy genomes (megabase-scale oscillations following regional GC and replication
+  timing). `call` with such a panel fits the genome's coefficients on its euploid autosomes
+  (`[segment] pon_wave_k`, 10) and divides the fitted wave out of every contig before the
+  panel's normalisation; store attributes `wave_coeffs`, `wave_by_contig_pon`, and
+  `depth_gc` stays the depth before both. Common-CNV bins and chrX/chrY are corrected, never
+  fitted. GHFC (371-genome basis): intermediate genomes outside the basis 0.082 → 0.019,
+  injected deletions kept at 0.50; in 60 re-called trios unfiltered depth-only DEL 10-100 kb
+  of wavy genomes halved, PASS calls nearly unchanged. Report and mosaic guards read the
+  corrected score against `qc.WAVE_WARN_CORRECTED` (0.05, provisional). `docs/wave_basis.md`.
+- **Wave QC per genome** (`svengers wave-qc`): wave score and 100 kb noise before and after
+  the correction, the wave's amplitude, its fit on regional GC and replication timing (new
+  `[reference] replication_timing`, built by `workflows/make_replication_timing.py`) and a
+  `cause` (`none`, `gc`, `replication_timing`, `replication_timing_reversed`,
+  `unexplained`); `--tracks-dir` writes the fitted wave as a 100 kb bedGraph for other tools.
+  `call` keeps the row in the store (`wave_qc`); the Nextflow CALL step writes
+  `<sample>.wave_qc.tsv`, the track and the run's `wave_qc.tsv`. On 2,960 GHFC genomes:
+  lymphoblastoid lines come out `replication_timing`, low-mitochondria genomes
+  `replication_timing_reversed`, HiSeq X ones `gc`.
 - **Alu-aware insertion length** (M4, plan item 5.1e): where an insertion's length is a
   lower bound (the longest clip), `svengers.ins` maps the clips to the AluY consensus (Dfam
   DF000000002.4, CC0, shipped as a constant in `ins.py`): 5' truncation from one side, poly-A
