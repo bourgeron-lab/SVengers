@@ -10,6 +10,9 @@ pop_cov_stdev_bw = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/clinsv/re
 # 3.0: GenMap k 100, E 2 on the FASTA above (docs/RESOURCES.md); `call` caches per-bin
 # mappability in --resources on first use (~2 min, 4.7 GB). Not read by calling yet.
 mappability_bedgraph = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/svengers/mappability/genmap_k100_e2.bedgraph.gz"
+# 3.0.0.dev2: GM12878 Repli-seq per 100 kb (step 6 of workflows/build_grch38_resources.sh),
+# read by `wave-qc` to tell replication-timing waves from GC ones.
+replication_timing = "/pasteur/helix/projects/ghfc_wgs/references/GRCh38/svengers/replication_timing/replication_timing.GM12878.GRCh38.100kb.tsv.gz"
 
 [filter]
 # models/v15 in production (v2.3): v12b's labels and recipe (30 features,
@@ -30,4 +33,8 @@ low_sq_threshold = 5.0
 # 0.565 -> 0.705 and 10-100 kb 0.370 -> 0.706 (mask mode masked 44 % of the
 # truth deletions of 1-10 kb). pon_spread_excess = false (whole spread) damps
 # coverage waves further but lost recall on wave-free genomes.
+# 3.0.0.dev2: the panel with a wave basis is
+# references/GRCh38/svengers/pon/dp_founders299.wave371.pon03.zarr (the same profiles, plus
+# `svengers pon wave --k 20` on the 299 founders and 72 wavy genomes); its first
+# pon_wave_k (10) components are divided out before the normalisation.
 pon_mode = "variance"
