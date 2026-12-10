@@ -133,6 +133,10 @@ class SegmentConfig:
     # coefficients by Huber IRLS instead of plain least squares (both on the
     # sample's unmasked, non-zero bins, centred on the panel mean)
     pon_svd_robust: bool = False
+    # coverage waves: components of the panel's wave basis (`pon wave`) fitted and
+    # divided out before the panel's per-bin normalisation, in either mode. No
+    # effect with a panel without a basis; 0 disables
+    pon_wave_k: int = 10
     bridge_max_gap_bins: int = 3     # 0 disables bridging
     bridge_max_gap_frac: float = 0.05
     bridge_max_ratio_diff: float = 0.15

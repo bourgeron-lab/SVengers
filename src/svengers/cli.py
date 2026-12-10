@@ -692,6 +692,38 @@ def pon_build(
     typer.echo(f"PoN ({len(paths)} samples) -> {out}")
 
 
+@pon_app.command("wave")
+def pon_wave(
+    pon: Path = typer.Argument(..., help="Panel of normals (.zarr), modified in place"),
+    stores: list[Path] = typer.Argument(
+        ..., help="Evidence stores (.zarr) of the wave panel, or one @filelist of paths"
+    ),
+    k: int = typer.Option(20, help="Components kept (a call fits segment.pon_wave_k of them)"),
+    res: int = typer.Option(100, help="Depth bins per wave bin (100 = 100 kb at 1 kb bins)"),
+    jobs: int = typer.Option(1, "--jobs", help="Stores read in parallel"),
+) -> None:
+    """Add the coverage-wave basis to a panel of normals: the megabase-scale depth
+    patterns shared by the genomes of the wave panel, which a call then fits and
+    divides out (segment.pon_wave_k).
+
+    The wave panel is not the panel of the depth profiles: it must contain the waves
+    to correct, so add wavy genomes of every library batch to the founders. The
+    stores are read as in `pon build` (GC-corrected depth before any panel).
+    """
+    from .cohort.wave import build_wave_basis
+
+    paths: list[Path] = []
+    for s in stores:
+        if str(s).startswith("@"):
+            paths.extend(Path(p) for p in Path(str(s)[1:]).read_text().split())
+        else:
+            paths.append(s)
+    summary = build_wave_basis(pon, paths, k=k, res=res, jobs=max(1, jobs))
+    typer.echo(f"wave basis ({summary['n_samples']} genomes, {summary['k']} components, "
+               f"{summary['n_bins_fit']} bins fitted, {summary['n_bins_left_out']} left out) "
+               f"-> {pon}")
+
+
 @pon_app.command("artifacts")
 def pon_artifacts(
     cohort_vcf: Path = typer.Argument(..., help="Cohort VCF from `svengers cohort-filter`"),

@@ -383,6 +383,23 @@ shown in the report and used by its guards. It is measured on the depth as seque
 before any panel of normals (every threshold is calibrated on it); with a panel, the
 corrected depth is scored too (`wave_score_pon`).
 
+**Wave correction (`svengers pon wave`).** A wave is a property of the whole genome: a
+few coefficients on megabase-scale patterns that the genomes of a cohort share (library
+batches following regional GC content and replication timing). A panel of normals can
+carry those patterns as a *wave basis*: the leading components of a genome-wide SVD of
+the panel genomes' 100 kb depth profiles. A call with such a panel fits the genome's
+coefficients on its euploid autosomes (`[segment] pon_wave_k` components, 10 by default;
+Huber then Tukey biweight least squares) and divides the fitted wave, interpolated to the
+depth bins, out of every contig, chrX and chrY included, before the panel's per-bin
+normalisation. The coefficients are kept in the store (`wave_coeffs`), and `depth_gc`
+remains the depth before both corrections.
+
+A copy-number variant cannot be absorbed: ten coefficients fitted over 26,000 autosomal
+bins do not follow one locus; the sex chromosomes and the bins of common CNVs are
+corrected but never fitted; and when the basis is built, the bins of a contig are
+regressed on scores taken from the other contigs, so a CNV shared by panel genomes is
+seen as an outlier and not as a pattern. Validation: [docs/wave_basis.md](docs/wave_basis.md).
+
 **Panel-of-normals normalization (`--pon`).** Two modes (`[segment] pon_mode`):
 
 - **`variance`** (GHFC configuration since v2.2; needs a panel built by
@@ -1284,6 +1301,19 @@ also needs it. Without a panel, SVengers behaves as v1.1.0 did.
    with an error (building from it would divide by a panel twice): re-call it without
    `--pon`, or with svengers >= 3.0.
 
+   Optionally add the **wave basis** (coverage-wave correction, see *Wave correction*
+   above):
+
+   ```bash
+   svengers pon wave my_pon.zarr @wave_panel.txt --jobs 16
+   ```
+
+   It is written into the panel (group `wave/`), from the same kind of stores. The wave
+   panel is not the founders' list: it must contain the waves to correct, so add wavy
+   genomes of every library batch to the founders (GHFC: the 299 founders and 72 wavy
+   genomes). Relatedness matters little there, since CNV-like entries are set aside.
+   Calls made with the panel then apply it; `[segment] pon_wave_k = 0` turns it off.
+
    Besides the depth profiles, a schema 0.3 panel stores the founders' heterozygous-site
    density per bin (`het_density_<stratum>`: mean heterozygous sites per kb, VAF strictly
    between 0.15 and 0.85, over the founders that have BAF; per sex on chrX/chrY). It is
@@ -1639,7 +1669,7 @@ duplications 0.083).
 | `svengers ped` | parse and summarise a pedigree |
 | `svengers report` | self-contained HTML cohort report and per-family pages |
 | `svengers manifest discover` / `validate` | build (GHFC layout) or check a cohort sample manifest |
-| `svengers pon build` / `artifacts` | panel of normals from stores; recurrent-artefact BED from a cohort VCF |
+| `svengers pon build` / `wave` / `artifacts` | panel of normals from stores; its coverage-wave basis; recurrent-artefact BED from a cohort VCF |
 | `svengers label` / `label-trio` | training labels: Truvari against a truth set, or transmission in trios |
 | `svengers labels` | curators' genetics-viz validations as labels, with curated breakpoint offsets |
 | `svengers site-map` | correspondence of cohort sites between two runs (same, moved, split, merged, lost, new) |
@@ -1761,7 +1791,7 @@ Main keys (defaults):
 |---|---|
 | `[reference]` | `fasta`, `exclude_bed`, `segdup_bed`, `lcr_bed`, `pop_cov_stdev_bw`, `call_contigs` (chr1-22, chrX, chrY) |
 | `[extract]` | `bin_size` (100, CRAM path), `fast_bin_size` (1000, bedgraph path), `min_mapq_depth` (1), `min_mapq_evidence` (10), `min_clip_len` (15), `min_cigar_sv` (30), `min_cigar_ins` (20), `aux_evidence` (false), `scan_engine` (cython; python: the reference loop), `insert_z_discordant` (4.0), `baf_min_dp` (8), `ref_span_stride` (25), `ref_span_anchor` (20), `ref_gap_stride` (100), `ref_gap_z` (3.0), `ref_gap_mate_rule` (span; mc needs `aux_evidence`) |
-| `[segment]` | `max_cn` (5), `transition` (1e-8), `min_bins` (3), `min_cn_posterior` (0.90), `max_masked_frac` (0.7), `baf_weight` (1.0), `pon_mode` (mask; GHFC: variance), `pon_spread_excess` (true), `pon_svd_robust` (false), `bridge_max_gap_bins` (3) |
+| `[segment]` | `max_cn` (5), `transition` (1e-8), `min_bins` (3), `min_cn_posterior` (0.90), `max_masked_frac` (0.7), `baf_weight` (1.0), `pon_mode` (mask; GHFC: variance), `pon_spread_excess` (true), `pon_svd_robust` (false), `pon_wave_k` (10; components of the panel's wave basis, 0 = off), `bridge_max_gap_bins` (3) |
 | `[breakpoint]` | `min_pe` (3), `min_sr` (2), `min_cigar_support` (3), `dup_junction_requires_sr` (true), `insert_shift_z` (3.5), `min_size` (50), `junction_only_max_size` (10000), `max_junction_size` (20 Mb), `hidden_splits` (true), `resolve_window` (2000), `resolve_min_identity` (0.85), `resolve_max_alignments` (150000) |
 | `[genotype]` | `junction_overdispersion` (0.75), `baf_overdispersion` (50), `het_prior` (1e-4), `hom_prior` (1e-6) |
 | `[filter]` | `min_size` (50), `max_excluded_overlap` (0.30), `lowmap_segdup_frac` (0.70), `low_sq_threshold` (5.0), `large_del_rescue_*`, `large_dup_rescue_*` |

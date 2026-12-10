@@ -88,6 +88,9 @@ SCHEMA_VERSION = "0.8"
 # extract.aux_evidence; attrs read_length and complete (true once the call
 # finished); ref/span and ref/gap (reference-allele tracks) and depth_allmq
 # (all-MAPQ depth), with their attrs ref_* and depth_allmq_*
+# (3.0, no schema change) attr wave_coeffs: the genome's coefficients on the
+# panel's wave basis, divided out of depth_corr before the panel (None without a
+# basis); depth_gc is the depth before both
 SUPPORTED_SCHEMAS = {"0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"}
 
 PE_DEL, PE_DUP, PE_INV, PE_INTER = 0, 1, 2, 3

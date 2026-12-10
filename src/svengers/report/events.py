@@ -10,7 +10,7 @@ import numpy as np
 
 from ..export import qc_row, write_family_export
 from ..karyotype import aneuploid_sex_chromosomes
-from ..qc import CLIP_RATE_WARN, WAVE_WARN
+from ..qc import CLIP_RATE_WARN, WAVE_WARN, WAVE_WARN_CORRECTED
 from ..sexes import site_mode
 from .assets import _EVENTS_CSS, _EVENTS_JS
 from .cohortvcf import site_copies
@@ -122,6 +122,7 @@ def _write_all_family_events(
     sample_qc: dict[str, list[str]] | None = None,
     wave_scores: dict[str, float | None] | None = None,
     wave_by_contig: dict[str, dict] | None = None,
+    wave_warn: dict[str, float] | None = None,
     mosaic_by_sample: dict[str, list[dict]] | None = None,
     terminal_by_sample: dict[str, list[dict]] | None = None,
     subthreshold: SubCalls | None = None,
@@ -296,7 +297,7 @@ def _write_all_family_events(
             # IP genomes and 1/13 on wavy ones, 15/28 elsewhere
             skip = {m for m in members
                     if (low_quality_prefixes and m.startswith(tuple(low_quality_prefixes)))
-                    or ((wave_scores or {}).get(m) or -1.0) >= WAVE_WARN}
+                    or ((wave_scores or {}).get(m) or -1.0) >= (wave_warn or {}).get(m, WAVE_WARN)}
             sex_aneu = {m: aneuploid_sex_chromosomes(k) for m in members
                         if (k := ((sample_info or {}).get(m) or {}).get("karyotype"))}
             sub_rows, sub_masked = subthreshold_events(members, subthreshold, events,
@@ -350,7 +351,7 @@ def _write_all_family_events(
                 fl = []
                 w = row_wave_score((wave_by_contig or {}).get(m),
                                    (wave_scores or {}).get(m), e["contig"])
-                if w is not None and w >= WAVE_WARN:
+                if w is not None and w >= (wave_warn or {}).get(m, WAVE_WARN):
                     fl.append(f"wave {w:.3f}")
                 fl += (sample_qc or {}).get(m, [])
                 if big[m] >= BIG_CNV_WARN:
@@ -382,7 +383,7 @@ def _write_all_family_events(
                 codes = list(info.get("flags") or [])
                 text = list((sample_qc or {}).get(m, []))
                 w = (wave_scores or {}).get(m)
-                if w is not None and w >= WAVE_WARN:
+                if w is not None and w >= (wave_warn or {}).get(m, WAVE_WARN):
                     codes.append("wavy")
                     text.append(f"wave {w:.3f}")
                 c = info.get("clip_rate")
@@ -548,7 +549,7 @@ def _write_events_page(
         f'(case « + sous le seuil » pour les masquer). Au-delà de 3 par génome, le génome est '
         f'jugé bruité : ses lignes sont masquées et ses autres lignes portent l\'alerte '
         f'« sous le seuil NDD n masqués ». Pas de ligne sous le seuil pour les génomes ondulés '
-        f'(wave ≥ {WAVE_WARN}) ni pour les génomes anciens de moindre qualité (préfixes de barcode '
+        f'(wave ≥ {WAVE_WARN}, ou {WAVE_WARN_CORRECTED:g} après correction des waves) ni pour les génomes anciens de moindre qualité (préfixes de barcode '
         f'configurés, IP au GHFC) : relecture IGV du 13/10, 1 vraie sur 10 chez les IP et 1 sur '
         f'13 chez les ondulés, contre 15 sur 28 ailleurs. Alertes de novo : « de novo < 1 kb » et '
         f'« de novo récurrent (n familles) » sous 10 kb — les 7 faux de novo de la relecture, '
