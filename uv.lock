@@ -1713,7 +1713,7 @@ wheels = [
 
 [[package]]
 name = "svengers"
-version = "3.0.0.dev1"
+version = "3.0.0.dev2"
 source = { editable = "." }
 dependencies = [
     { name = "intervaltree" },
