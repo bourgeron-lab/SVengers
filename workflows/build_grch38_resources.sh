@@ -23,6 +23,7 @@ set -euo pipefail
 OUT=${1:?usage: build_grch38_resources.sh OUT_DIR CLINSV_REFDATA}
 CLINSV=${2:?usage: build_grch38_resources.sh OUT_DIR CLINSV_REFDATA}
 PYTHON=${PYTHON:-python3}
+HERE=$(cd "$(dirname "$0")" && pwd)
 export LC_ALL=C
 mkdir -p "$OUT"
 cd "$OUT"
@@ -110,4 +111,22 @@ if [ -n "${GENMAP:-}" ]; then
   else
     log "WARNING: $MAP differs from the GHFC build (GenMap version or FASTA?)"
   fi
+fi
+
+# 6. optional (3.0): replication timing per 100 kb for the wave QC (`replication_timing`,
+#    svengers wave-qc): ENCODE/UW GM12878 Repli-seq wavelet signal (hg19, higher = earlier),
+#    lifted to GRCh38 with the UCSC chain. Set RT=1 to build it; needs pyBigWig.
+#    Downloads 11 MB. Output: 28,425 bins of 100 kb (chr1-22, chrX).
+if [ -n "${RT:-}" ]; then
+  RT_OUT=replication_timing.GM12878.GRCh38.100kb.tsv.gz
+  if [ ! -s "$RT_OUT" ]; then
+    RT_BW=wgEncodeUwRepliSeqGm12878WaveSignalRep1.bigWig
+    log "replication timing: $RT_BW, lifted to GRCh38"
+    curl -fsSL -o "$RT_BW" \
+      "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/encodeDCC/wgEncodeUwRepliSeq/$RT_BW"
+    curl -fsSL -o hg38ToHg19.over.chain.gz \
+      https://hgdownload.soe.ucsc.edu/goldenPath/hg38/liftOver/hg38ToHg19.over.chain.gz
+    "$PYTHON" "$HERE/make_replication_timing.py" "$RT_BW" hg38ToHg19.over.chain.gz "$RT_OUT"
+  fi
+  log "OK: $RT_OUT (point reference.replication_timing at it)"
 fi

@@ -135,6 +135,9 @@ workflow {
     if ('call' in steps) {
         SVENGERS_CALL(samples)
         calls = SVENGERS_CALL.out.calls
+        // cohort wave QC table (one row per genome, header once)
+        SVENGERS_CALL.out.wave_qc.collectFile(
+            name: 'wave_qc.tsv', keepHeader: true, sort: true, storeDir: params.outdir)
     } else {
         // re-filter mode: pick up published calls for the manifest's samples
         calls = samples.map { sample, cram, dbg, vbg, abg ->

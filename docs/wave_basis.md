@@ -108,6 +108,41 @@ set on the distribution above (genomes without wave 0.014-0.016, corrected wavy 
 0.02-0.03), not on reviewed calls. Among the 60 re-called children the PASS calls
 absent from both parents do not follow the remaining score (r = 0.17).
 
+## Wave QC: what each genome's wave follows
+
+`svengers wave-qc` on the 2,989 stores of dataset_paper and PMS (2,960 genomes; 11 min on
+16 cores), with the 371-genome basis at k = 10 and GM12878 replication timing (ENCODE/UW
+Repli-seq, lifted to GRCh38). `cause` (wave amplitude ≥ 0.03 log2, then the larger unique
+share of GC or timing in a joint R² ≥ 0.25):
+
+| cause | genomes | of which wavy (score > 0.128) |
+|---|---:|---:|
+| none | 2,712 | 277 |
+| gc | 152 | 136 |
+| replication_timing | 57 | 53 |
+| replication_timing_reversed | 35 | 31 |
+| unexplained | 33 | 32 |
+
+The labels agree with what was measured independently of depth:
+
+- Lymphoblastoid lines (EBV > 1 copy/cell, 31 genomes): 29 `replication_timing`, 2 `none`;
+  their timing R² median is 0.67 against 0.06 for the rest. Proliferating cells carry more
+  copies of early-replicating DNA.
+- Genomes in the lowest 5 % of mitochondrial copies per cell: 18 of the 35
+  `replication_timing_reversed` (late regions covered more).
+- `gc`: HiSeq X flowcells (X1-X5, 134 of 152); NovaSeq V1 runs: 1 of 808.
+
+100 kb noise (SD of the profile, CNV bins clipped) before → after the fitted wave, median:
+labelled wavy genomes 0.071 → 0.021; wavy by score but `none` 0.025 → 0.019; not wavy
+0.020 → 0.019; higher after in no genome. (A robust SD of the bulk, tried first, rose in
+genomes without wave: their fit is led by the tails.)
+
+The 277 genomes above the wave-score threshold but labelled `none` have little 100 kb
+noise. The score is a spectral fraction, so
+it can be high when the total noise is small. The amplitude is the measure to read for "how
+wavy". After the panel, no genome has more 100 kb noise with the basis than without
+(k = 8: 0 of 2,960 worse by > 5 %).
+
 ## Reproduce
 
 Cluster scripts of the session (`build`, `score_k.py`, `recall.sh`, `compare.py`,

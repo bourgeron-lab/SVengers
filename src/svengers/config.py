@@ -559,6 +559,9 @@ class ReferenceConfig:
     # `call` caches per-bin mappability (mean, unique fraction) in --resources. Not yet
     # read by any calling step (mappability-aware calling is later work).
     mappability_bedgraph: str = ""
+    # replication timing per 100 kb (workflows/make_replication_timing.py), read by the
+    # wave QC to tell a replication-timing wave from a GC one; optional
+    replication_timing: str = ""
     # contigs used for calling; everything else only feeds normalization
     call_contigs: tuple[str, ...] = tuple(
         [f"chr{i}" for i in range(1, 23)] + ["chrX", "chrY"]

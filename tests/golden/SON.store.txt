@@ -36,6 +36,7 @@
  "wave_by_contig": {},
  "wave_by_contig_pon": null,
  "wave_coeffs": null,
+ "wave_qc": null,
  "wave_score": null,
  "wave_score_pon": null
 }

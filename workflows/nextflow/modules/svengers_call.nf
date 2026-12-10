@@ -10,6 +10,9 @@ process SVENGERS_CALL {
           path("${sample}.svengers.vcf.gz"),
           path("${sample}.svengers.vcf.gz.tbi"),
           path("${sample}.evidence.zarr"), emit: calls
+    // wave QC row and the fitted 100 kb wave (svengers wave-qc; only with a panel)
+    path("${sample}.wave_qc.tsv"), optional: true, emit: wave_qc
+    path("${sample}.wave.bedgraph.gz"), optional: true, emit: wave_track
 
     script:
     def cram_arg = cram ? "--cram '${cram}'" : ""
@@ -30,5 +33,11 @@ process SVENGERS_CALL {
         --resources ${params.resources_dir} \\
         --threads ${task.cpus} \\
         ${cram_arg} ${dbg_arg} ${abg_arg} ${vbg_arg} ${pon_arg} ${contig_args}
+    if [ -n "${params.pon ?: ''}" ]; then
+        ${params.svengers_bin} wave-qc ${sample}.evidence.zarr \\
+            --out ${sample}.wave_qc.tsv --tracks-dir . \\
+            --config ${params.svengers_config} --resources ${params.resources_dir} \\
+            || echo "wave QC failed for ${sample}" >&2
+    fi
     """
 }

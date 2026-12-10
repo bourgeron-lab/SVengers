@@ -400,6 +400,20 @@ corrected but never fitted; and when the basis is built, the bins of a contig ar
 regressed on scores taken from the other contigs, so a CNV shared by panel genomes is
 seen as an outlier and not as a pattern. Validation: [docs/wave_basis.md](docs/wave_basis.md).
 
+**Wave QC (`svengers wave-qc`).** One row per genome, for sample QC dashboards: the
+wave score before and after the correction (`wave_score`, `wave_score_corrected`), the
+robust SD of the 100 kb profile before and after it (`noise100_*`), the amplitude of the
+fitted wave, and what the wave follows. The profile before correction (CNV bins of
+|log2| > 0.3 left out) is regressed on regional GC and on replication timing
+(`reference.replication_timing`, built by `workflows/build_grch38_resources.sh` step 6),
+alone and jointly; `cause` is `none` (no wave), `gc`, `replication_timing` (early
+regions covered more: proliferating cells, LCL), `replication_timing_reversed` or
+`unexplained`. `--tracks-dir` writes the fitted wave as a 100 kb bedGraph
+(`<sample>.wave.bedgraph.gz`, log2 of the factor) for tools outside SVengers (coverage
+tracks, WisecondorX). A call with a basis keeps its row in the store (`wave_qc`); the
+pipeline's CALL step writes `<sample>.wave_qc.tsv` and the track, and the run's
+`wave_qc.tsv`.
+
 **Panel-of-normals normalization (`--pon`).** Two modes (`[segment] pon_mode`):
 
 - **`variance`** (GHFC configuration since v2.2; needs a panel built by
@@ -1659,6 +1673,7 @@ duplications 0.083).
 | `svengers tensors` | per-call multi-channel tracks from the store (`.npz`), input of the planned CNN second opinion |
 | `svengers mosaic` | chromosomal-scale mosaic and constitutional segments from a store, or a whole run (`--run-dir`) |
 | `svengers bnd` | translocation and inversion junctions of a run, and the mechanism of its terminal losses (`--run-dir`, `--fasta`, `--pedigree`, `--jobs`) |
+| `svengers wave-qc` | wave QC table (scores before/after correction, GC / replication-timing fit, cause) and fitted wave tracks (`--tracks-dir`, `--pon`, `--timing`, `--jobs`) |
 | `svengers wave` | write the wave QC score into stores called before schema 0.4 (`--run-dir`, `--force`, `--jobs`) |
 | `svengers baf` | rewrite the BAF of stores from SNV VCFs, PASS, no QUAL threshold (`STORE --vcf`, `--manifest`, `--min-dp`, `--force`, `--jobs`) |
 | `svengers regenotype` | recompute GT/GQ/CN/CNQ/RD/BAFN/BAFDEV of a sample's calls from its store (after `svengers baf`) |

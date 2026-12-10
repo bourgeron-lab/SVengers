@@ -418,6 +418,7 @@ def run_call(
     # overwritten with the normalised depth below, and a panel built from it would
     # divide by a panel twice
     corr_gc: dict[str, np.ndarray] = {}
+    wave_qc_row: dict | None = None
 
     # ---- panel-of-normals normalization (divides out residual systematic bias
     #      and masks population-variable bins)
@@ -471,6 +472,22 @@ def run_call(
         wave_score_pon, wave_by_contig_pon = sample_wave_score(ratio, mask, bin_size)
         if wave_score_pon is not None:
             logger.info("%s: wave score after PoN %.3f", sample, wave_score_pon)
+        # what the wave follows (regional GC, replication timing) and how much the
+        # basis took out at 100 kb (wave_qc.py); a QC summary, never a reason to fail
+        try:
+            from .wave_qc import read_timing, wave_qc
+
+            timing_path = config.reference.replication_timing
+            wave_qc_row, _ = wave_qc(
+                sample, {n: corr_gc[n] / mean_depth for n in call_names}, mask, ploidy, pon,
+                {n: tracks.gc(n) for n in call_names}, {n: tracks.nfrac(n) for n in call_names},
+                read_timing(timing_path) if timing_path else None, bin_size,
+                coeffs=wave_coeffs, k=config.segment.pon_wave_k,
+                wave_score=wave_score, wave_score_corrected=wave_score_pon,
+            )
+            logger.info("%s: wave QC cause %s", sample, wave_qc_row["cause"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s: wave QC skipped (%s)", sample, exc)
 
     # ---- evidence store
     writer.set_meta(
@@ -494,6 +511,10 @@ def run_call(
         # coefficients on the panel's wave basis (None: no basis, or not applied)
         wave_coeffs=([round(float(v), 4) for v in wave_coeffs]
                      if wave_coeffs is not None else None),
+        # svengers wave-qc row (scores, 100 kb noise, GC / replication timing fit, cause)
+        wave_qc=({k: (None if isinstance(v, float) and not np.isfinite(v)
+                      else round(v, 4) if isinstance(v, float) else v)
+                  for k, v in wave_qc_row.items()} if wave_qc_row else None),
         pon=str(pon_path) if pon_path else None,
         pon_mode=("variance" if variance else "mask") if pon_path else None,
         evidence_source=str(evidence_store) if evidence_store else None,
