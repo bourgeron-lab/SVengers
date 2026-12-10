@@ -66,7 +66,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .qc import WAVE_WARN
+from .qc import wave_qc
 
 WINDOW_BP = 1_000_000
 # 3 Mb. At 5 Mb a PMS proband's terminal 22q13 loss at CN 1.62 (47.7 Mb to
@@ -135,13 +135,14 @@ def baf_rise(het_dev: np.ndarray, depth_ratio: float, shift: float = 0.0) -> flo
 
 def contig_wave(meta: dict, contig: str, min_contigs: int = 10) -> float | None:
     """The genome's wave score without ``contig`` (a large CNV raises its own
-    contig's score), the sample score on stores without per-contig values."""
-    per = meta.get("wave_by_contig") or {}
+    contig's score), the sample score on stores without per-contig values. The
+    score the QC reads (``qc.wave_qc``): after the wave correction when the call
+    applied one."""
+    w, per, _warn = wave_qc(meta)
     vals = [v for k, v in per.items() if k != contig and v is not None]
     if len(vals) >= min_contigs:
         return float(np.mean(vals))
-    w = meta.get("wave_score")
-    return None if w is None else float(w)
+    return w
 
 
 def refine_edge(pos: np.ndarray, y: np.ndarray, edge: int, inner: float,
@@ -377,7 +378,7 @@ def scan_store(store) -> list[MosaicCall]:
             svtype = "DEL" if cn < 2 else "DUP"
             f = float(np.clip(abs(cn - 2.0), 0.0, 1.0))
             w = contig_wave(store.meta, c)
-            if f < WAVY_MIN_FRAC and w is not None and w >= WAVE_WARN:
+            if f < WAVY_MIN_FRAC and w is not None and w >= wave_qc(store.meta)[2]:
                 continue                   # a wave, not a clone
             wins = idx[i:j]
             d = dev[wins]

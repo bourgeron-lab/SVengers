@@ -410,6 +410,8 @@ def run_call(
     if wave_score is not None:
         logger.info("%s: wave score %.3f", sample, wave_score)
     wave_score_pon = None
+    wave_by_contig_pon: dict[str, float] = {}
+    wave_coeffs: np.ndarray | None = None
     extra_sd: dict[str, np.ndarray | None] = {}
     refminor: dict[str, np.ndarray | None] = {}
     # the GC-corrected depth before the PoN (store array depth_gc): depth_corr is
@@ -421,6 +423,7 @@ def run_call(
     #      and masks population-variable bins)
     if pon_path:
         from .cohort.pon import PanelOfNormals, effective_pon_mode
+        from .cohort.wave import WaveBasis
 
         pon = PanelOfNormals(pon_path)
         if pon.bin_size != bin_size:
@@ -429,6 +432,21 @@ def run_call(
             )
         n_new_masked = 0
         variance = effective_pon_mode(config.segment.pon_mode, pon) == "variance"
+        # coverage waves (cohort/wave.py): the genome's coefficients on the panel's
+        # wave basis, fitted on its euploid autosomes, and the fitted wave divided
+        # out of every contig before the panel's per-bin normalisation
+        basis = WaveBasis.of(pon) if config.segment.pon_wave_k > 0 else None
+        if basis is not None:
+            wave_coeffs = basis.coefficients(
+                ratio, mask, k=config.segment.pon_wave_k,
+                exclude=tuple(n for n in call_names if ploidy.get(n, 2) != 2),
+            )
+            corr_gc = dict(corr)
+            for name in call_names:
+                ratio[name] = ratio[name] / basis.factor(name, wave_coeffs, len(ratio[name]))
+            logger.info("%s: wave basis, %d components (|coefficients| max %.2f)",
+                        sample, len(wave_coeffs),
+                        float(np.abs(wave_coeffs).max()) if len(wave_coeffs) else 0.0)
         for name in call_names:
             before = int(mask[name].sum())
             sex, level = pon_profile(by_name[name].kind, ploidy.get(name, 2))
@@ -445,12 +463,12 @@ def run_call(
                     name, ratio[name], mask[name], sex=sex, level=level,
                     robust=config.segment.pon_svd_robust,
                 )
-            corr_gc[name] = corr[name]
+            corr_gc.setdefault(name, corr[name])
             corr[name] = (ratio[name] * mean_depth).astype(np.float32)
             n_new_masked += int(mask[name].sum()) - before
         logger.info("PoN: applied (chrX %s), %d additional bins masked",
                     pon_profile("X", ploidy.get("chrX", 2))[0], n_new_masked)
-        wave_score_pon, _ = sample_wave_score(ratio, mask, bin_size)
+        wave_score_pon, wave_by_contig_pon = sample_wave_score(ratio, mask, bin_size)
         if wave_score_pon is not None:
             logger.info("%s: wave score after PoN %.3f", sample, wave_score_pon)
 
@@ -472,6 +490,10 @@ def run_call(
         wave_score=wave_score,
         wave_by_contig={k: round(v, 4) for k, v in wave_by_contig.items()},
         wave_score_pon=wave_score_pon,
+        wave_by_contig_pon={k: round(v, 4) for k, v in wave_by_contig_pon.items()} or None,
+        # coefficients on the panel's wave basis (None: no basis, or not applied)
+        wave_coeffs=([round(float(v), 4) for v in wave_coeffs]
+                     if wave_coeffs is not None else None),
         pon=str(pon_path) if pon_path else None,
         pon_mode=("variance" if variance else "mask") if pon_path else None,
         evidence_source=str(evidence_store) if evidence_store else None,

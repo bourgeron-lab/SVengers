@@ -17,13 +17,13 @@ logger = logging.getLogger(__package__)
 
 
 def child_quality(child: str, wave_scores: dict, low_quality_prefixes=(),
-                  overloaded: dict | None = None) -> str:
+                  overloaded: dict | None = None, wave_warn: dict | None = None) -> str:
     """What makes a genome's calls less reliable, "" for a good one: a wavy
     coverage profile, an old genome (barcode prefix), an excess of carried
     sites."""
     out = []
     w = (wave_scores or {}).get(child)
-    if w is not None and w >= WAVE_WARN:
+    if w is not None and w >= (wave_warn or {}).get(child, WAVE_WARN):
         out.append(f"wavy {w:.3f}")
     if low_quality_prefixes and child.startswith(tuple(low_quality_prefixes)):
         out.append("génome ancien")

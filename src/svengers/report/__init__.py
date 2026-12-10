@@ -41,7 +41,7 @@ from ..clingen import ClinGen, region_points
 from ..export import DENOVO_RANK, majority_inheritance, qc_row, write_family_export
 from ..karyotype import aneuploid_sex_chromosomes, is_anomaly
 from ..ped import Pedigree
-from ..qc import CLIP_RATE_WARN, WAVE_WARN
+from ..qc import CLIP_RATE_WARN, WAVE_WARN, WAVE_WARN_CORRECTED
 from ..vcfout import span as vcf_span
 from ..vcfout import spec_coords
 from .assets import _CSS, _EVENTS_CSS, _EVENTS_JS
@@ -361,6 +361,7 @@ def generate_report(
     wave_scores: dict[str, float | None] = {}
     clip_rates: dict[str, float | None] = {}   # junction density (qc.clip_rate)
     wave_by_contig: dict[str, dict] = {}
+    wave_warn: dict[str, float] = {}   # per store: on which depth its score is read
     pons: Counter = Counter()
     for s in samples:
         store_path = run_dir / "samples" / s / f"{s}.evidence.zarr"
@@ -369,18 +370,19 @@ def generate_report(
         if store_path.exists():
             try:
                 from ..extract.store import EvidenceStore
-                from ..qc import store_clip_rate
+                from ..qc import store_clip_rate, wave_qc
 
                 store = EvidenceStore(store_path)
                 meta = store.meta
                 if meta.get("pon"):
                     pons[meta["pon"]] += 1
-                wave_scores[s] = meta.get("wave_score")
+                wave_scores[s], wave_by_contig[s], wave_warn[s] = wave_qc(meta)
                 clip_rates[s] = store_clip_rate(store)
-                wave_by_contig[s] = meta.get("wave_by_contig") or {}
             except Exception:  # report survives a broken/foreign store
                 pass
-    n_wavy = sum(1 for v in wave_scores.values() if v is not None and v >= WAVE_WARN)
+    n_wavy = sum(1 for s, v in wave_scores.items()
+                 if v is not None and v >= wave_warn.get(s, WAVE_WARN))
+    wave_warn_text = " ou ".join(f"{v:g}" for v in sorted(set(wave_warn.values()) or {WAVE_WARN}))
     n_dense = sum(1 for v in clip_rates.values() if v is not None and v >= CLIP_RATE_WARN)
     family_sections = []
     if pedigree is not None:
@@ -457,7 +459,7 @@ def generate_report(
                     _genes(ev["contig"], ev["pos"] - 1, ev["end"]),
                     _impact(ev["contig"], ev["pos"] - 1, ev["end"], ev["svtype"])[1],
                     ev["child"], child_quality(ev["child"], wave_scores, low_quality_prefixes,
-                                               overloaded) or "—",
+                                               overloaded, wave_warn) or "—",
                     _num_max(r["child_gq"] for r in ev["sites"]),
                     _num_max(r["dnq"] for r in ev["sites"]),
                     ", ".join(denovo_alerts(size, max(dn_families.get(i, 0) for i in ids))) or "—",
@@ -610,7 +612,7 @@ workspace : <code>families/{html.escape(fid)}/</code>{_events_link(fid, len(memb
             _genes, _impact, inh_spill, pass_only=events_pass_only,
             segdup_iv=segdup_iv, lcr_iv=lcr_iv, collapse=collapse_family_events,
             min_carrier_gq=min_carrier_gq, sample_qc=sample_qc,
-            wave_scores=wave_scores, wave_by_contig=wave_by_contig,
+            wave_scores=wave_scores, wave_by_contig=wave_by_contig, wave_warn=wave_warn,
             mosaic_by_sample=mosaic_by_sample, terminal_by_sample=terminal_by_sample,
             subthreshold=sub_cands,
             denovo_families=dn_families, low_quality_prefixes=tuple(low_quality_prefixes),
@@ -633,7 +635,7 @@ workspace : <code>families/{html.escape(fid)}/</code>{_events_link(fid, len(memb
               f"{st['carrier_excess']:.2f} ⚠" if s in overloaded
               else f"{st['carrier_excess']:.2f}"),
              ("—" if wave_scores[s] is None else
-              f"{wave_scores[s]:.3f} ⚠" if wave_scores[s] >= WAVE_WARN
+              f"{wave_scores[s]:.3f} ⚠" if wave_scores[s] >= wave_warn.get(s, WAVE_WARN)
               else f"{wave_scores[s]:.3f}"),
              ("—" if clip_rates.get(s) is None else
               f"{clip_rates[s]:.0f} ⚠" if clip_rates[s] >= CLIP_RATE_WARN
@@ -684,7 +686,7 @@ répertoire : <code>{html.escape(str(run_dir))}</code></p>
 <span class=kpi><b>{svc.get("INV", 0)}</b>INV</span>
 <span class=kpi><b>{n_artifact}</b>artefacts cohorte</span>
 <span class=kpi><b>{len(rare)}</b>sites rares (≤2 porteurs)</span>
-<span class=kpi><b>{n_wavy}</b>échantillons wavy (score ≥ {WAVE_WARN})</span>
+<span class=kpi><b>{n_wavy}</b>échantillons wavy (score ≥ {wave_warn_text})</span>
 <span class=kpi><b>{n_dense}</b>échantillons denses en jonctions (≥ {CLIP_RATE_WARN:.0f} clips/Mb/x)</span>
 <span class=kpi><b>{n_mosaic_samples if mosaic_by_sample else "—"}</b>échantillons avec mosaïque chromosomique</span>
 <span class=kpi><b>{len(overloaded)}</b>échantillons surchargés (≥{CARRIER_EXCESS_WARN}x la médiane de porteurs PASS)</span>
@@ -744,8 +746,10 @@ Niveaux : élevé ≥ 0,90, modéré ≥ 0,45, bénin −1,00. Tri par impact pu
 
 <h2>Échantillons</h2>
 <p>Le score de wave mesure les oscillations mégabase de couverture survivant à la
-correction GC (artefact de librairie) ; au-delà de {WAVE_WARN}, les calls depth-only
-de l'échantillon sont à considérer avec prudence.</p>
+correction GC (artefact de librairie) ; au-delà de {wave_warn_text}, les calls depth-only
+de l'échantillon sont à considérer avec prudence. Avec un panel portant une base de
+waves, le score est celui de la profondeur corrigée (seuil {WAVE_WARN_CORRECTED:g}) ; sinon celui de
+la profondeur avant tout panel (seuil {WAVE_WARN}).</p>
 {_table(["échantillon", "génotypés", "porteur", "GQ médian", "% porteurs GQ<20", "charge porteurs", "wave", "clips/Mb/x"], sample_rows)}
 
 </body></html>"""

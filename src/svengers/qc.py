@@ -33,6 +33,25 @@ WINDOW_BP = 10_000_000   # spectral window
 # correction absorbs part of the artifact), hence thresholds well below the
 # raw-coverage scores. See docs/wave_qc_validation.md.
 WAVE_WARN = 0.128
+# A store called with a panel carrying a wave basis (cohort/wave.py, attr
+# wave_coeffs) has its waves divided out: what remains is read on the corrected
+# depth (wave_score_pon), on another scale. Genomes without wave sit at 0.014-0.016
+# there, corrected wavy ones at 0.02-0.03; of 2,960 GHFC genomes 6 stay at 0.05 or
+# more (one at 0.096, whose pattern the basis does not hold). Provisional: set on
+# that distribution, not on reviewed calls (docs/wave_basis.md).
+WAVE_WARN_CORRECTED = 0.05
+
+
+def wave_qc(meta) -> tuple[float | None, dict, float]:
+    """(wave score, per-contig scores, warning threshold) the QC reads for a store:
+    after the wave correction when the call applied one, else before any panel.
+    The filter's features and rescue rules keep ``wave_score`` (as sequenced): the
+    models are trained on it."""
+    if meta.get("wave_coeffs") is not None and meta.get("wave_score_pon") is not None:
+        return (float(meta["wave_score_pon"]), meta.get("wave_by_contig_pon") or {},
+                WAVE_WARN_CORRECTED)
+    w = meta.get("wave_score")
+    return (None if w is None else float(w)), meta.get("wave_by_contig") or {}, WAVE_WARN
 WAVE_MAX_K = 50          # FFT bins 1..50 = periods >= WINDOW_BP/50 = 200 kb
 MIN_VALID_FRAC = 0.5     # a window needs this fraction of unmasked bins
 
