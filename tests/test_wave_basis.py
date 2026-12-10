@@ -225,7 +225,7 @@ def trio_panel(tmp_path_factory):
                         vaf_bedgraph=str(f["vaf"]), pon_path=str(pon))
 
     return {"stores": stores, "plain": plain, "wave": with_basis, "call": call,
-            "summary": summary}
+            "summary": summary, "fasta": fx["fasta"], "resources": res}
 
 
 def test_call_applies_the_basis_and_keeps_depth_gc(trio_panel):

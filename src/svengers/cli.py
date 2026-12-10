@@ -403,6 +403,85 @@ def wave(
                f"(wavy), {n_failed} failed")
 
 
+@app.command("wave-qc")
+def wave_qc_cmd(
+    stores: list[Path] = typer.Argument(None, help="Evidence stores (.zarr), or one @filelist"),
+    run_dir: Optional[Path] = typer.Option(
+        None, "--run-dir", help="Every samples/<S>/<S>.evidence.zarr of a run"
+    ),
+    out: Path = typer.Option(..., help="QC table (TSV, one row per genome)"),
+    fasta: Optional[Path] = typer.Option(
+        None, help="Reference FASTA the stores were called on (default: reference.fasta)"
+    ),
+    resources: Path = typer.Option(..., help="Resources directory (cached GC tracks)"),
+    pon: Optional[Path] = typer.Option(
+        None, help="Panel of normals (default: the one each store was called with)"
+    ),
+    timing: Optional[Path] = typer.Option(
+        None, help="Replication timing table (default: reference.replication_timing)"
+    ),
+    tracks_dir: Optional[Path] = typer.Option(
+        None, help="Write <sample>.wave.bedgraph.gz (fitted wave, log2) here"
+    ),
+    config_file: Optional[Path] = typer.Option(None, "--config", help="TOML configuration"),
+    jobs: int = typer.Option(1, "--jobs", help="Stores processed in parallel"),
+) -> None:
+    """Wave QC per genome: wave score and 100 kb noise before and after the wave
+    correction, what the wave follows (regional GC, replication timing) and a cause
+    label; with --tracks-dir, the fitted wave as a 100 kb track for other tools.
+
+    A store whose call applied a wave basis is described as that call corrected it; any
+    other is fitted here on the panel's basis (segment.pon_wave_k components)."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    from .config import load_config
+    from .wave_qc import COLUMNS, format_row
+
+    cfg = load_config(config_file)
+    paths: list[Path] = []
+    for s in stores or []:
+        if str(s).startswith("@"):
+            paths.extend(Path(p) for p in Path(str(s)[1:]).read_text().split())
+        else:
+            paths.append(s)
+    if run_dir is not None:
+        paths += [d / f"{d.name}.evidence.zarr" for d in sorted((run_dir / "samples").iterdir())
+                  if (d / f"{d.name}.evidence.zarr").exists()]
+    if not paths:
+        raise typer.BadParameter("give STORE(s) or --run-dir")
+    timing_path = timing or cfg.reference.replication_timing or None
+    fasta = fasta or (Path(cfg.reference.fasta) if cfg.reference.fasta else None)
+    if fasta is None:
+        raise typer.BadParameter("give --fasta (or reference.fasta in --config)")
+    if tracks_dir is not None:
+        tracks_dir.mkdir(parents=True, exist_ok=True)
+    n_failed = 0
+    with ProcessPoolExecutor(max_workers=max(1, jobs)) as pool, open(out, "w") as fh:
+        fh.write("\t".join(COLUMNS) + "\n")
+        futures = {pool.submit(_wave_qc_one, p, fasta, resources, pon, timing_path,
+                               cfg.segment.pon_wave_k, tracks_dir): p for p in paths}
+        for fut, p in futures.items():
+            try:
+                fh.write(format_row(fut.result()) + "\n")
+            except Exception as exc:  # one unreadable store must not stop the batch
+                typer.echo(f"{p}: skipped ({exc})", err=True)
+                n_failed += 1
+    typer.echo(f"{len(paths) - n_failed} genomes -> {out} ({n_failed} failed)"
+               + ("" if timing_path else "; no replication timing table, timing columns NA"))
+
+
+_TIMING_CACHE: dict = {}
+
+
+def _wave_qc_one(path, fasta, resources, pon, timing_path, k, tracks_dir):
+    from .wave_qc import read_timing, store_wave_qc
+
+    if timing_path and timing_path not in _TIMING_CACHE:
+        _TIMING_CACHE[timing_path] = read_timing(timing_path)
+    return store_wave_qc(path, fasta, resources, pon,
+                         _TIMING_CACHE.get(timing_path) if timing_path else None, k, tracks_dir)
+
+
 @app.command()
 def baf(
     store: Optional[Path] = typer.Argument(None, help="Evidence store (.zarr)"),
